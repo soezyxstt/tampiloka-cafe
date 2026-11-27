@@ -57,13 +57,36 @@ Setelah di-scaffold, sesuaikan milik klien di `apps/gulapadi/`:
 
 ## Demo Publik (`apps/demo`)
 
-Demo interaktif untuk calon klien langsung mengonsumsi `@tampiloka/cafe-core` melalui Vite dan dideploy ke Cloudflare Pages (`tampiloka-cafe-demos`):
+Demo interaktif untuk calon klien langsung mengonsumsi `@tampiloka/cafe-core` melalui Vite dan dideploy ke Cloudflare Pages (`tampiloka-cafe-demos`).
 
+### Deploy otomatis lewat GitHub Actions (direkomendasikan)
+Workflow `.github/workflows/deploy-demo.yml` otomatis mem-build dan men-deploy `apps/demo` ke Cloudflare Pages setiap ada perubahan di `apps/demo/**` atau `packages/**` pada branch `main` (dan bisa dijalankan manual lewat tab **Actions -> Deploy Cafe Demo -> Run workflow**).
+
+Tambahkan dua secret berikut di **Settings -> Secrets and variables -> Actions** repo ini:
+- `CLOUDFLARE_API_TOKEN` (izin Cloudflare Pages Edit)
+- `CLOUDFLARE_ACCOUNT_ID`
+
+### Deploy manual dari lokal
 ```bash
 pnpm dev:demo
 pnpm build:demo
 pnpm --filter @tampiloka/cafe-demo deploy
 ```
+
+## Database Turso per Cafe
+
+`@tampiloka/cafe-core` dan `@tampiloka/storage` sudah mendukung **Turso (libSQL)** untuk skema relasional per cafe:
+1. Salin `apps/<slug>/.env.example` menjadi `apps/<slug>/.env.local`, lalu isi:
+   ```env
+   DATABASE_PROVIDER=turso
+   TURSO_DATABASE_URL=libsql://<nama-db>.turso.io
+   TURSO_AUTH_TOKEN=<token>
+   ```
+2. Untuk inisialisasi schema dan impor katalog awal pada database Turso kosong, gunakan perintah di `@tampiloka/cafe-core`:
+   - `pnpm --filter @tampiloka/cafe-core db:migrate:sqlite`
+   - `pnpm --filter @tampiloka/cafe-core db:seed:sqlite`
+
+> Catatan: Untuk transaksi produksi (ordering, POS, pembayaran), pastikan autentikasi staf/pelanggan di server dan payment adapter sudah terpasang. Detail lengkap ada di `packages/cafe-core/docs/runtime.md`.
 
 ## Perintah Utama
 
