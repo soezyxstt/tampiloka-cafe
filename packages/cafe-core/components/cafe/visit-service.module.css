@@ -1,0 +1,28 @@
+.toolbar { display:flex;flex-wrap:wrap;align-items:center;gap:8px; }
+.roomSelect { width:auto;min-width:210px;max-width:100%; }
+.layout { display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:20px; }
+.plan { min-width:0;border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--surface);overflow:hidden; }
+.inspector { min-width:0;padding:0;background:transparent; }
+.tableHeading { display:grid;gap:8px; }
+.headingLine { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px; }
+.headingLine h3 { font-size:20px;font-weight:700;overflow-wrap:anywhere; }
+.tableHeading p { font-size:14px;color:var(--muted-foreground); }
+.emptyTable { display:grid;gap:var(--section-gap);padding-block:8px; }
+.emptyTable p { line-height:1.6; }
+.actions { display:flex;flex-wrap:wrap;gap:8px;align-items:center; }
+.inspector .selectedVisit,.dialogDetails .selectedVisit { padding:var(--section-gap) 0 0;border:0;border-radius:0;box-shadow:none;background:transparent; }
+.visitHeading { display:flex;flex-wrap:wrap;justify-content:space-between;align-items:start;gap:8px; }
+.takeaway { margin-top:var(--section-gap);padding-top:8px;border-top:1px solid var(--border); }
+.otherVisits { display:grid;gap:var(--card-padding); }
+.otherVisits article { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--border);padding-top:var(--card-padding); }
+.otherVisits h3 { font-weight:600; }
+.otherVisits p { font-size:14px;color:var(--muted-foreground); }
+@media(min-width:960px) { .layout { grid-template-columns:minmax(0,1fr) 310px; } .inspector { border-left:1px solid var(--border);padding-left:20px; } }
+@media(min-width:1600px) { .layout { grid-template-columns:minmax(0,1fr) 380px; } }
+@media(max-width:639px) { .toolbar,.roomSelect { width:100%; }.toolbar { justify-content:space-between; }.roomSelect { flex:1 1 180px;min-width:0; }.headingLine h3 { font-size:18px; } }
+
+.mobileOnly { display:none; }
+@media(max-width:959px) { .inspector { display:none; }.mobileOnly { display:inline-flex; } }
+
+.disclosure summary { width:fit-content;min-height:44px;padding:10px 0;color:var(--primary-ink);font-size:14px;font-weight:600;cursor:pointer; }
+.disclosure summary:focus-visible { outline:2px solid var(--primary-ink);outline-offset:2px; }

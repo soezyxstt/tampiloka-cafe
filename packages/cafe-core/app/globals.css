@@ -1,0 +1,136 @@
+@layer ui-sdk;
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@tampiloka/ui-core/styles.css";
+@import "../components/ui/workspace.css";
+@import "../components/ui/motion.css";
+
+/* Warm high-contrast "Kopi Hangat" palette. The only place raw colors live (see AGENTS.md).
+ * Contrast: foreground 16.5:1, muted 7.2:1 on --background; primary 6.3:1 on white; border-strong 4.6:1 on white. */
+:root {
+  --background: #F8F4EE;
+  --surface: #FFFFFF;
+  --foreground: #1D1512;
+  --muted-foreground: #55473F;
+  --border: #DDD0C0;
+  --primary: #9E3E1A;
+  --primary-ink: #9E3E1A;
+  --primary-foreground: #FFFFFF;
+  --primary-hover: color-mix(in srgb, var(--primary) 82%, black);
+  --surface-muted: #EFE8DE;
+  --border-strong: #7B695D;
+  --accent-surface: var(--brand-tint, #F7ECE6);
+  --overlay: color-mix(in srgb, var(--foreground) 50%, transparent);
+  --selection: color-mix(in srgb, var(--primary) 18%, white);
+  --shadow-soft: 0 4px 20px color-mix(in srgb, var(--foreground) 10%, transparent);
+
+  --status-success-fg: #1E5A2F;
+  --status-success-bg: #E5F3E8;
+  --status-warning-fg: #7B4600;
+  --status-warning-bg: #FCEFD9;
+  --status-danger-fg: #99221D;
+  --status-danger-bg: #FDE7E4;
+  --status-danger-border: #ECBCB5;
+  --status-danger-hover: #F7D7D2;
+  --status-info-fg: #1D4E6A;
+  --status-info-bg: #E4F0F7;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-image: 14px;
+  --card-padding: 12px;
+  --section-gap: 16px;
+  --control-height: 44px;
+  --border-width: 1px;
+  --shadow-panel: none;
+  --font-heading: var(--font-brand-heading), system-ui, sans-serif;
+  --font-body: var(--font-sans), system-ui, sans-serif;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 24px;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-heading {
+  font-family: var(--font-heading), system-ui, -apple-system, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+html { scroll-behavior: smooth; }
+body { margin: 0; }
+::selection { background: var(--selection); color: var(--foreground); }
+button, input, textarea, select { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--primary-ink); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Shape, density, type and composition change independently of brand color. */
+:root[data-theme="boxy"] { --radius-control:2px; --radius-panel:2px; --radius-image:0px; --card-padding:12px; --section-gap:16px; --border-width:1.5px; }
+:root[data-theme="editorial"] { --radius-control:0px; --radius-panel:0px; --radius-image:0px; --card-padding:12px; --section-gap:20px; --font-heading:Georgia, 'Times New Roman', serif; }
+:root[data-theme="playful"] { --radius-control:10px; --radius-panel:16px; --radius-image:20px; --card-padding:14px; --section-gap:18px; --border-width:2px; --shadow-panel:3px 3px 0 var(--foreground); }
+:root[data-theme="airy"] { --radius-control:8px; --radius-panel:12px; --radius-image:8px; --card-padding:16px; --section-gap:24px; }
+:root[data-theme="playful"] h1, :root[data-theme="playful"] h2 { font-weight:800; letter-spacing:-.035em; }
+:root[data-theme="editorial"] h1 { font-weight:400; letter-spacing:-.04em; }
+:root[data-theme="airy"] h1 { font-weight:600; letter-spacing:-.035em; }
+.brand-mark { width:40px; height:40px; flex-shrink:0; border-radius:var(--radius-control); font-size:14px; }
+.cafe-staff { --control-height:44px; }
+.cafe-staff :is(.rounded-xl,.rounded-2xl,.rounded-3xl) { border-radius:var(--radius-panel); }
+.cafe-staff :is(input,select,button.rounded-xl) { border-radius:var(--radius-control); }
+.cafe-staff :is(section.border) { border-width:var(--border-width); box-shadow:var(--shadow-panel); }
+
+input:focus-visible,textarea:focus-visible,select:focus-visible { outline:2px solid var(--primary-ink); outline-offset:2px; }
+button { cursor:pointer; }
+button:disabled { cursor:not-allowed; }
+.skip-link { position:fixed; top:8px; left:12px; z-index:100; transform:translateY(-180%); background:var(--surface); padding:12px 18px; color:var(--foreground); border:2px solid var(--primary); }
+.skip-link:focus { transform:translateY(0); }
+.connection-notice { position:fixed; z-index:80; left:50%; bottom:calc(90px + env(safe-area-inset-bottom, 0px)); transform:translateX(-50%); max-width:calc(100vw - 32px); width:max-content; display:flex; align-items:center; gap:12px; padding:12px 16px; border:1px solid var(--status-warning-fg); background:var(--status-warning-bg); color:var(--status-warning-fg); border-radius:var(--radius-control); box-shadow:var(--shadow-soft); font-size:14px; }
+@media print { nav,aside,button,.connection-notice { display:none!important; } main { margin:0!important; padding:0!important; } }
+
+@media (min-width:768px) and (max-width:1279px) { .staff-metrics > button { padding:14px; } .staff-metrics > button p { margin-top:8px; } .staff-metrics > button p.text-3xl { font-size:24px; line-height:28px; } }
+
+
+.connection-notice{min-width:0;align-items:flex-start;overflow-wrap:anywhere}.connection-notice>span{min-width:0;flex:1;white-space:normal}.connection-notice>button{flex-shrink:0}
+
+/* Keep keyboard focus visible on shared controls with their own ring styles. */
+.ui-button:focus-visible,.ui-field-control:focus-visible { outline:3px solid var(--primary-ink); outline-offset:2px; }
+
+/* Toast feedback uses the same readable surfaces as operational dialogs. */
+[data-sonner-toast].cafe-toast {
+  --normal-bg: var(--surface);
+  --normal-text: var(--foreground);
+  --normal-border: var(--border-strong);
+  --border-radius: var(--radius-panel);
+  font-family: var(--font-body);
+  font-size: 14px;
+  box-shadow: var(--shadow-soft);
+}
+[data-sonner-toast].cafe-toast [data-description] { color: var(--muted-foreground); }
+[data-sonner-toast].cafe-toast [data-close-button] {
+  width: 44px;
+  height: 44px;
+  left: auto;
+  right: 0;
+  top: 0;
+  transform: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+[data-sonner-toast].cafe-toast:has([data-close-button]) { padding-right: 48px; }
+[data-sonner-toast].cafe-toast [data-close-button]:focus-visible { outline: 2px solid var(--primary-ink); outline-offset: -4px; }
+
+/* Local Next.js sample runtime has no public exploration toolbar. */
+.cafe-local-demo-nav { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:.5rem; padding:.5rem 1rem; border-bottom:1px solid var(--border); background:var(--surface); }
+.cafe-local-demo-nav a { display:inline-flex; align-items:center; min-height:44px; padding:.5rem .75rem; border-radius:var(--radius-control); font-size:14px; color:var(--muted-foreground); }
+.cafe-local-demo-nav a[aria-current="page"] { color:var(--primary-ink); background:var(--accent-surface); font-weight:600; }
+.cafe-local-demo-nav a:hover { background:var(--surface-muted); }
+.cafe-local-demo-nav a:focus-visible { outline:2px solid var(--primary-ink); outline-offset:2px; }

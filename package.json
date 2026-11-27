@@ -1,0 +1,17 @@
+{
+  "name": "tampiloka-cafe",
+  "private": true,
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev:demo": "pnpm --filter @tampiloka/cafe-demo dev",
+    "build:demo": "pnpm --filter @tampiloka/cafe-demo build",
+    "dev:starter": "pnpm --filter @tampiloka/cafe-starter dev",
+    "build:starter": "pnpm --filter @tampiloka/cafe-starter build",
+    "typecheck": "pnpm -r typecheck",
+    "test:core": "pnpm --filter @tampiloka/cafe-core test:core",
+    "new-cafe": "node scripts/new-cafe.mjs"
+  }
+}

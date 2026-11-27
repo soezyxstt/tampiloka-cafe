@@ -1,0 +1,7 @@
+node_modules
+.next
+dist
+dist-demos
+.local
+.env.local
+*.tsbuildinfo

@@ -1,0 +1,3 @@
+@import "@tampiloka/cafe-core/app/globals.css";
+@source "../../../packages/cafe-core/components";
+@source "../../../packages/cafe-core/routes";

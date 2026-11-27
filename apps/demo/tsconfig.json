@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "types": ["vite/client", "node"],
+    "paths": {
+      "@tampiloka/cafe-core/*": ["../../packages/cafe-core/*"]
+    }
+  },
+  "include": ["**/*.ts", "**/*.tsx", "vite.config.mts", "../../packages/cafe-core/src/db/node-sqlite.d.ts"],
+  "exclude": ["node_modules", "dist"]
+}
