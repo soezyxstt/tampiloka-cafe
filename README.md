@@ -1,38 +1,84 @@
 # Tampiloka Cafe
 
-Option A pnpm monorepo where `@tampiloka/cafe-core` is the single source of truth for Menu, Ordering, POS, Kitchen, Tables, Attendance, DB, and APIs, while each client app owns its branding, landing page, and content.
+Monorepo untuk aplikasi web **cafe & resto** berbasis **satu source of truth** (`@tampiloka/cafe-core`), sementara setiap cafe memiliki **landing page custom, konfigurasi brand, data menu, database, dan domain sendiri** (misalnya `gulapadi.com`, `kopisenja.id`).
 
-## Structure
+Demo publik juga berada di repo yang sama (`apps/demo`) agar tampilan dan perilaku demo selalu sinkron dengan produk asli yang diterima klien.
 
-- `packages/cafe-core` (`@tampiloka/cafe-core`): Shared UI components, domain rules, DB/service layer, reusable Next.js page/API route handlers (`routes/pages/*`, `routes/api/*`), and `createCafeNextConfig`.
-- `packages/ui-core` (`@tampiloka/ui-core`): Shared primitives and demo toolbar shell.
-- `packages/storage` (`@tampiloka/storage`): Storage adapters (S3, UploadThing, Turso).
-- `apps/demo` (`@tampiloka/cafe-demo`): Public interactive showcase built with Vite.
-- `apps/starter` (`@tampiloka/cafe-starter`): Reference Next.js client app with a custom landing page and thin route wrappers delegating to `@tampiloka/cafe-core`.
+## Arsitektur
 
-## Common commands
+```text
+tampiloka-cafe/
+  packages/
+    cafe-core/        # 1 source of truth: Menu, Ordering, POS, Dapur, Meja, Attendance, DB, API, routes
+    ui-core/          # Primitif UI & toolbar demo
+    storage/          # Adapter database & object storage (PostgreSQL, Turso, D1, S3, UploadThing)
+  apps/
+    demo/             # Showcase demo publik (Vite + Cloudflare Pages -> cafe.tampiloka.site)
+    starter/          # Aplikasi Next.js referensi klien (landing page custom + wrapper route tipis)
+    <nama-cafe>/      # Aplikasi klien lain hasil scaffold dari apps/starter
+  scripts/
+    new-cafe.mjs      # Generator app cafe baru di apps/<slug>
+```
+
+### Cara kerjanya
+- **1 Source of Truth (`@tampiloka/cafe-core`):** Seluruh UI operasional (Menu pelanggan, QR meja, Order, Kasir/POS, Dapur, Manajemen Meja, Attendance), aturan domain, schema database, dan API handler tinggal di `packages/cafe-core`. Perbaikan bug atau fitur baru cukup dilakukan di sini, lalu di-deploy ulang ke app yang relevan.
+- **Kustomisasi penuh per cafe (`apps/<slug>`):** Setiap app klien adalah proyek Next.js tipis yang memiliki:
+  - `app/page.tsx` — Landing page custom 100% milik cafe tersebut.
+  - `config/cafe.json` — Nama brand, slug, warna utama, tema komponen (`boxy`, `rounded`, `editorial`, `playful`, `airy`), zona waktu, dan modul aktif.
+  - `content/menu.json` & `content/tables.json` — Data menu & meja klien.
+  - `public/` — Logo dan foto menu klien.
+  - `next.config.ts` — Cukup memanggil `createCafeNextConfig(import.meta.dirname)` dari `@tampiloka/cafe-core/next-config` agar core otomatis membaca `config/` dan `content/` milik app klien tersebut.
+  - Route `/menu`, `/t/[tenantSlug]/[outletSlug]/m/[tableToken]`, `/staff/[tenantSlug]/[outletSlug]`, dan `/api/*` hanya berupa wrapper tipis yang re-export dari `@tampiloka/cafe-core/routes/*`.
+
+## Prasyarat
+
+- **Node.js** `>= 22.12.0`
+- **pnpm** `10.28.2`
 
 ```bash
 pnpm install
-pnpm dev:starter
-pnpm build:starter
+```
+
+## Menambah Cafe Baru
+
+Buat app klien baru di `apps/<slug>` dari `apps/starter`:
+
+```bash
+pnpm new-cafe --slug gulapadi --name "Gula Padi" --short-name GP --theme editorial --color "#8C3B24"
+pnpm install
+pnpm --filter @tampiloka/cafe-gulapadi dev
+```
+
+Setelah di-scaffold, sesuaikan milik klien di `apps/gulapadi/`:
+1. Ubah desain landing page di `app/page.tsx` dan `components/landing-page.tsx`.
+2. Lengkapi identitas, tema, dan modul di `config/cafe.json`.
+3. Isi menu dan daftar meja di `content/menu.json` dan `content/tables.json`, lalu taruh logo/foto di `public/`.
+4. Deploy `apps/gulapadi` ke hosting pilihan Anda dan hubungkan ke domain klien (mis. `gulapadi.com`).
+
+## Demo Publik (`apps/demo`)
+
+Demo interaktif untuk calon klien langsung mengonsumsi `@tampiloka/cafe-core` melalui Vite dan dideploy ke Cloudflare Pages (`tampiloka-cafe-demos`):
+
+```bash
 pnpm dev:demo
 pnpm build:demo
-pnpm typecheck
-pnpm test:core
+pnpm --filter @tampiloka/cafe-demo deploy
 ```
 
-## Create a new cafe client app
+## Perintah Utama
 
-Scaffold a new client app under `apps/<slug>` from `apps/starter`:
+| Perintah | Fungsi |
+| --- | --- |
+| `pnpm install` | Install dan link seluruh workspace (`packages/*` dan `apps/*`) |
+| `pnpm dev:starter` | Jalankan app referensi Next.js (`apps/starter`) |
+| `pnpm build:starter` | Build produksi `apps/starter` |
+| `pnpm dev:demo` | Jalankan showcase demo publik (`apps/demo`) |
+| `pnpm build:demo` | Build showcase demo publik ke `apps/demo/dist` |
+| `pnpm new-cafe --slug <slug> ...` | Scaffold app cafe baru di `apps/<slug>` |
+| `pnpm typecheck` | Typecheck seluruh workspace |
+| `pnpm test:core` | Jalankan unit test `@tampiloka/cafe-core` |
 
-```bash
-pnpm new-cafe --slug kopi-senja --name "Kopi Senja" --short-name KS --theme rounded --color "#8C3B24"
-```
+## Catatan Runtime & Go-Live
 
-Then install workspace links and start the new app:
-
-```bash
-pnpm install
-pnpm --filter @tampiloka/cafe-kopi-senja dev
-```
+- **Mode katalog baca-saja (`modules: ["catalog"]`):** Dapat langsung dipakai produksi dari `content/menu.json` dan `content/tables.json` tanpa database atau login staf.
+- **Mode transaksional (Ordering, POS, Dapur, Pembayaran):** Saat ini membutuhkan `CAFE_DEMO_DB=1` (PGlite lokal) untuk demonstrasi. Sebelum menerima transaksi dan pembayaran sungguhan, siapkan autentikasi sesi staf/pelanggan di server, database produksi, dan adapter payment gateway dengan verifikasi webhook. Detail teknis lengkap tersedia di `packages/cafe-core/docs/runtime.md`.
