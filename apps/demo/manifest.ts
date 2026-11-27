@@ -5,14 +5,14 @@ export const DEMO_DOMAIN = 'tampiloka.site';
 export const DEMO_HUB = `https://cafe.${DEMO_DOMAIN}`;
 
 const definitions: Array<[string, string, string, string, string, ThemeId]> = [
-  ['catalog', 'Menu dan permintaan pelayan', 'Pelanggan memilih menu dan menyampaikan daftar pesanan kepada pelayan. Pembayaran dilakukan langsung di kafe.', 'Untuk layanan meja tanpa kasir digital atau pembayaran online.', 'cafe-catalog', 'editorial'],
+  ['catalog', 'Menu dan permintaan pelayan', 'Pelanggan memilih menu dan menyampaikan daftar pesanan kepada pelayan. Pembayaran dilakukan langsung di kafe.', 'Untuk layanan meja tanpa kasir digital atau pembayaran online.', 'cafe-catalog', 'rounded'],
   ['order-at-cashier', 'Menu & pesan di meja', 'Pelanggan mengirim pesanan dari meja, lalu membayar melalui kasir.', 'Untuk pemesanan mandiri dengan pembayaran di tempat.', 'cafe-order', 'rounded'],
-  ['order-and-pay', 'Pesan & bayar online', 'Pelanggan memilih menu, mengirim pesanan, dan mencoba simulasi pembayaran online.', 'Untuk mencoba alur pesan dan bayar dari meja.', 'cafe-pay', 'airy'],
-  ['cashier', 'Kasir', 'Staf mencatat pesanan, menerapkan diskon, menerima uang tunai, dan mengelola giliran kerja.', 'Untuk melayani pesanan langsung di kasir.', 'cafe-pos', 'boxy'],
-  ['cashier-kitchen', 'Kasir dan dapur', 'Pesanan yang dicatat kasir masuk ke antrean persiapan dapur dan bar.', 'Untuk tim kasir dan dapur yang bekerja bersama.', 'cafe-kitchen', 'playful'],
-  ['operations', 'Kasir & dapur', 'Kelola pesanan di kasir, pantau persiapan, dan lihat laporan dalam satu ruang staf.', 'Untuk memantau pekerjaan dan penjualan harian.', 'cafe-operations', 'boxy'],
+  ['order-and-pay', 'Pesan & bayar online', 'Pelanggan memilih menu, mengirim pesanan, dan mencoba simulasi pembayaran online.', 'Untuk mencoba alur pesan dan bayar dari meja.', 'cafe-pay', 'rounded'],
+  ['cashier', 'Kasir', 'Staf mencatat pesanan, menerapkan diskon, menerima uang tunai, dan mengelola giliran kerja.', 'Untuk melayani pesanan langsung di kasir.', 'cafe-pos', 'rounded'],
+  ['cashier-kitchen', 'Kasir dan dapur', 'Pesanan yang dicatat kasir masuk ke antrean persiapan dapur dan bar.', 'Untuk tim kasir dan dapur yang bekerja bersama.', 'cafe-kitchen', 'rounded'],
+  ['operations', 'Kasir & dapur', 'Kelola pesanan di kasir, pantau persiapan, dan lihat laporan dalam satu ruang staf.', 'Untuk memantau pekerjaan dan penjualan harian.', 'cafe-operations', 'rounded'],
   ['menu-cashier', 'Menu dan kasir', 'Pelanggan melihat menu, sementara staf mencatat dan mengelola pesanan.', 'Untuk menu digital dengan pemesanan melalui staf.', 'cafe-menu-pos', 'rounded'],
-  ['menu-order-cashier', 'Menu, pesanan, dan kasir', 'Pelanggan memesan dari meja; kasir mengelola tagihan dan pembayaran.', 'Untuk layanan meja dengan kasir yang mengelola tagihan.', 'cafe-menu-order-pos', 'editorial'],
+  ['menu-order-cashier', 'Menu, pesanan, dan kasir', 'Pelanggan memesan dari meja; kasir mengelola tagihan dan pembayaran.', 'Untuk layanan meja dengan kasir yang mengelola tagihan.', 'cafe-menu-order-pos', 'rounded'],
   ['full', 'Layanan lengkap', 'Coba alur pelanggan, kasir, dapur, layanan meja, dan laporan dalam satu demo.', 'Untuk melihat bagaimana seluruh bagian layanan bekerja bersama.', 'cafe-full', 'rounded'],
 ];
 
