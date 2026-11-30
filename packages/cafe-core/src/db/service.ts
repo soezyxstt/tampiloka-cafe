@@ -83,7 +83,7 @@ import {
 import { eq, and, desc, asc, inArray, isNull } from 'drizzle-orm';
 import { cafeConfig, isModuleEnabled } from '../config/cafe.ts';
 import { filterSnapshotByModules, type Surface } from '../domain/capabilities.ts';
-import { assertDemoRuntime, assertValidOutlet } from './runtime.ts';
+import { assertDemoRuntime, assertValidOutlet, isProductionTransactionRuntime } from './runtime.ts';
 
 type CafeTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -194,7 +194,7 @@ export async function getOrCreateFirebaseUser(uid: string, email: string, name?:
 }
 
 export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLUG) {
-  assertDemoRuntime();
+  if (!isProductionTransactionRuntime()) assertDemoRuntime();
   assertValidOutlet(outletSlug, DEFAULT_OUTLET_SLUG);
   try {
     await ensureSeeded();
@@ -330,10 +330,13 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       };
     });
 
+    const isProd = isProductionTransactionRuntime();
     const snapshot = {
       outlet,
-      runtime: { demo: true as const },
-      paymentAccount: paymentAccRows[0] ? { ...paymentAccRows[0], isDemo: true, mode: 'DEMO' } : null,
+      runtime: { demo: !isProd },
+      paymentAccount: paymentAccRows[0]
+        ? { ...paymentAccRows[0], isDemo: !isProd, mode: isProd ? 'LIVE' : 'DEMO' }
+        : null,
       categories: categoryRows,
       catalog,
       stockPools: poolRows.map((p) => ({

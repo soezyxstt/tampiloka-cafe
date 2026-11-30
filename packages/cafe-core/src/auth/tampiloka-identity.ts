@@ -137,8 +137,30 @@ export async function verifyStaffIdentityRequest(
     introspectHeaders['x-tampiloka-introspect-key'] = config.introspectionApiKey;
   }
 
-  const resolvedOutletId = options.outletId ?? config.coreOutletId ?? null;
-  const resolvedServiceInstanceId = options.serviceInstanceId ?? config.serviceInstanceId ?? null;
+  // Server-side binding: never authorize one outlet/service while executing transactions against another
+  if (config.coreOutletId && options.outletId && options.outletId !== config.coreOutletId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'OUTLET_CONTEXT_MISMATCH',
+      message: 'Permintaan tidak sesuai dengan outlet yang terikat pada layanan ini.',
+    };
+  }
+  if (
+    config.serviceInstanceId &&
+    options.serviceInstanceId &&
+    options.serviceInstanceId !== config.serviceInstanceId
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'SERVICE_CONTEXT_MISMATCH',
+      message: 'Permintaan tidak sesuai dengan instance layanan yang terikat.',
+    };
+  }
+
+  const resolvedOutletId = config.coreOutletId ?? options.outletId ?? null;
+  const resolvedServiceInstanceId = config.serviceInstanceId ?? options.serviceInstanceId ?? null;
 
   const res = await fetchFn(`${config.identityBaseUrl}/v1/access/introspect`, {
     method: 'POST',

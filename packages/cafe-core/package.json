@@ -19,6 +19,7 @@
     "test:media": "node --test src/media/media.test.mjs src/db/provider.test.mjs",
     "test:domain": "node --experimental-strip-types --test src/domain/rules.test.ts src/domain/capabilities.test.ts src/domain/order-billing.test.ts lib/reporting.test.ts",
     "test:identity": "node --experimental-strip-types --test src/auth/tampiloka-identity.test.ts",
+    "test:gula-padi": "node --experimental-strip-types --test tests/gula-padi-e2e.test.mjs",
     "test": "npm run test:config && npm run test:media && npm run test:catalog && npm run test:domain && npm run test:attendance && npm run test:integration && npm run test:ui-contracts && npm run test:sqlite",
     "test:core": "npm run test:config && npm run test:media && npm run test:catalog && npm run test:domain && npm run test:ui-contracts && npm run test:sqlite",
     "test:integration": "node --experimental-strip-types --test --test-concurrency=1 src/db/service.integration.test.ts src/db/service.lifecycle.test.ts",

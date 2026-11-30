@@ -52,10 +52,16 @@ import {
 } from './schema.ts';
 import { eq } from 'drizzle-orm';
 import { cafeConfig, isModuleEnabled } from '../config/cafe.ts';
-import { assertDemoRuntime } from './runtime.ts';
+import { assertDemoRuntime, isProductionTransactionRuntime } from './runtime.ts';
 
-export const DEFAULT_TENANT_ID = 'tenant_meranti';
-export const DEFAULT_OUTLET_ID = 'outlet_meranti_bdg';
+export const DEFAULT_TENANT_ID =
+  process.env.CAFE_RUNTIME_MODE === 'production'
+    ? `tenant_${cafeConfig.venue.tenantSlug}`
+    : 'tenant_meranti';
+export const DEFAULT_OUTLET_ID =
+  process.env.CAFE_RUNTIME_MODE === 'production'
+    ? `outlet_${cafeConfig.venue.outletSlug}`
+    : 'outlet_meranti_bdg';
 export const DEFAULT_OUTLET_SLUG = cafeConfig.venue.outletSlug;
 export function getBusinessDate(now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -69,6 +75,7 @@ export type DemoSeedLevel = 'blank' | 'cafe' | 'full';
 let seedingPromise: Promise<void> | null = null;
 
 export async function ensureSeeded(): Promise<void> {
+  if (isProductionTransactionRuntime()) return;
   assertDemoRuntime();
   if (seedingPromise) {
     return seedingPromise;

@@ -141,21 +141,33 @@ export function CafeWorkspace({
     setSubmitting(true);
     setApiError(null);
     try {
-      const orderChannel = selectedTableId === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
+      const mode = selectedTableId === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
+      const principalId = `pos_staff_${outletSlug}`;
       const quoteRes = await client.createQuote({
-        tableId: orderChannel === 'DINE_IN' ? selectedTableId : undefined,
-        orderChannel,
-        items: cartLines.map((l) => ({ menuItemId: l.item.id, quantity: l.qty })),
+        principalId,
+        mode,
+        tableId: mode === 'DINE_IN' ? selectedTableId : undefined,
+        items: cartLines.map((l) => ({
+          menuItemId: l.item.id,
+          variantId: l.item.defaultVariantId,
+          modifierOptionIds: l.item.defaultModifierOptionIds,
+          note: '',
+          quantity: l.qty,
+        })),
       });
-      const quoteId = String((quoteRes.result as { id?: string; quoteId?: string })?.id ?? (quoteRes.result as { quoteId?: string })?.quoteId ?? '');
+      const quoteId = quoteRes.result.quoteId;
       if (!quoteId) throw new Error('Quote ID tidak dikembalikan oleh backend Cafe');
 
       const submitRes = await client.submitOrderRequest({
         quoteId,
+        principalId,
         customerName: customerName.trim() || 'Tamu Kasir',
+        mode,
+        tableId: mode === 'DINE_IN' ? selectedTableId : undefined,
+        presenceVerified: true,
         idempotencyKey: `pos_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       });
-      const orderRequestId = String((submitRes.result as { id?: string; orderRequestId?: string })?.id ?? '');
+      const orderRequestId = submitRes.result.orderRequestId;
       if (orderRequestId) {
         await client.acceptOrderRequest({ orderRequestId });
       }
@@ -174,7 +186,7 @@ export function CafeWorkspace({
       }
       if (onNotify) {
         await onNotify({
-          title: `Pesanan Baru (${orderChannel})`,
+          title: `Pesanan Baru (${mode})`,
           body: `${cartLines.length} menu · ${formatIdr(cartTotal)}`,
         });
       }
@@ -188,7 +200,10 @@ export function CafeWorkspace({
     }
   }
 
-  async function transitionUnit(unitId: string, targetStatus: string) {
+  async function transitionUnit(
+    unitId: string,
+    targetStatus: 'PREPARING' | 'READY' | 'DELIVERED' | 'PICKED_UP'
+  ) {
     setApiError(null);
     try {
       await client.transitionOrderUnits({ unitIds: [unitId], targetStatus });
@@ -418,18 +433,18 @@ export function CafeWorkspace({
                 <div style={{ fontSize: '12px', color: '#71717a' }}>Status: {unit.fulfillmentStatus}</div>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   {unit.fulfillmentStatus === 'QUEUED' && (
-                    <button type="button" onClick={() => void transitionUnit(unit.id, 'IN_PROGRESS')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
-                      Proses
+                    <button type="button" onClick={() => void transitionUnit(unit.id, 'PREPARING')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
+                      Siapkan
                     </button>
                   )}
-                  {unit.fulfillmentStatus === 'IN_PROGRESS' && (
+                  {unit.fulfillmentStatus === 'PREPARING' && (
                     <button type="button" onClick={() => void transitionUnit(unit.id, 'READY')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
                       Siap Saji
                     </button>
                   )}
                   {unit.fulfillmentStatus === 'READY' && (
-                    <button type="button" onClick={() => void transitionUnit(unit.id, 'SERVED')} style={{ padding: '6px 10px', borderRadius: '999px', border: '1px solid #18181b', background: '#fff', color: '#18181b', fontSize: '12px', cursor: 'pointer' }}>
-                      Disajikan
+                    <button type="button" onClick={() => void transitionUnit(unit.id, 'DELIVERED')} style={{ padding: '6px 10px', borderRadius: '999px', border: '1px solid #18181b', background: '#fff', color: '#18181b', fontSize: '12px', cursor: 'pointer' }}>
+                      Diantar
                     </button>
                   )}
                 </div>
@@ -474,7 +489,7 @@ export function CafeWorkspace({
             bills.map((bill) => (
               <div key={bill.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <div style={{ fontSize: '13px', fontWeight: 700 }}>{bill.customerName || 'Tamu'} · {bill.tableCode || 'Takeaway'}</div>
-                <div style={{ fontSize: '12px', color: '#71717a' }}>Sisa: {formatIdr(bill.balanceIdr)} ({bill.status})</div>
+                <div style={{ fontSize: '12px', color: '#71717a' }}>Sisa: {formatIdr(bill.balanceIdr)} ({bill.lifecycle})</div>
                 {bill.balanceIdr > 0 && (
                   <button
                     type="button"
