@@ -1,13 +1,36 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { verifyStaffIdentityRequest } from './tampiloka-identity.ts';
+import {
+  isExplicitDemoAuthBypassAllowed,
+  verifyStaffIdentityRequest,
+} from './tampiloka-identity.ts';
 
-describe('Tampiloka Identity staff middleware', () => {
-  it('passes through in demo mode when identity config is null', async () => {
+describe('Tampiloka Identity staff middleware (fail-closed)', () => {
+  it('fails closed (503) by default when identity config is missing', async () => {
     const res = await verifyStaffIdentityRequest(new Headers(), { config: null });
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 503);
+      assert.equal(res.code, 'AUTH_NOT_CONFIGURED');
+    }
+  });
+
+  it('allows demo passthrough ONLY when explicitly opted in outside production', async () => {
+    const res = await verifyStaffIdentityRequest(new Headers(), {
+      config: null,
+      explicitDemoBypass: true,
+    });
     assert.equal(res.ok, true);
     if (res.ok) assert.equal(res.mode, 'demo_passthrough');
+
+    assert.equal(
+      isExplicitDemoAuthBypassAllowed({
+        NODE_ENV: 'production',
+        CAFE_EXPLICIT_DEMO_AUTH_BYPASS: '1',
+      }),
+      false
+    );
   });
 
   it('rejects 401 when bearer token is missing', async () => {

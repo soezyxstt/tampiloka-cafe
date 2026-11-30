@@ -1,1 +1,8 @@
-export { CafeWorkspace, type CafeWorkspaceProps } from './cafe-workspace.js';
+export {
+  CafeWorkspace,
+  type CafeMenuItem,
+  type CafeOrder,
+  type CafeReceiptPayload,
+  type CafeTable,
+  type CafeWorkspaceProps,
+} from './cafe-workspace.js';

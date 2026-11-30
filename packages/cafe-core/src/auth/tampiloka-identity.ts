@@ -21,7 +21,7 @@ export type StaffAuthResult =
     }
   | {
       ok: false;
-      status: 401 | 403;
+      status: 401 | 403 | 503;
       code: string;
       message: string;
     };
@@ -45,6 +45,12 @@ export function getIdentityConfigFromEnv(): TampilokaIdentityConfig | null {
   };
 }
 
+export function isExplicitDemoAuthBypassAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  // Never allow demo auth bypass in production
+  if (env.NODE_ENV === 'production') return false;
+  return env.CAFE_EXPLICIT_DEMO_AUTH_BYPASS === '1';
+}
+
 export async function verifyStaffIdentityRequest(
   headers: Headers,
   options: {
@@ -52,18 +58,35 @@ export async function verifyStaffIdentityRequest(
     allowedRoles?: CafeStaffRole[];
     requiredPermission?: string;
     config?: TampilokaIdentityConfig | null;
+    explicitDemoBypass?: boolean;
   } = {}
 ): Promise<StaffAuthResult> {
   const config = options.config === undefined ? getIdentityConfigFromEnv() : options.config;
 
-  // Demo / standalone mode without central identity configured
+  // Fail-closed by default when Tampiloka Identity is not configured.
+  // Demo passthrough requires explicit non-production opt-in.
   if (!config) {
+    const allowDemo =
+      options.explicitDemoBypass === true && process.env.NODE_ENV !== 'production'
+        ? true
+        : options.explicitDemoBypass === undefined && isExplicitDemoAuthBypassAllowed();
+
+    if (allowDemo) {
+      return {
+        ok: true,
+        mode: 'demo_passthrough',
+        userId: 'demo-staff',
+        role: 'owner',
+        permissions: ['*'],
+      };
+    }
+
     return {
-      ok: true,
-      mode: 'demo_passthrough',
-      userId: 'demo-staff',
-      role: 'owner',
-      permissions: ['*'],
+      ok: false,
+      status: 503,
+      code: 'AUTH_NOT_CONFIGURED',
+      message:
+        'Konfigurasi Tampiloka Identity (TAMPILOKA_IDENTITY_URL & TAMPILOKA_ORG_ID) belum lengkap. Akses staf ditolak (fail-closed).',
     };
   }
 
