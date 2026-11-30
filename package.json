@@ -11,7 +11,9 @@
     "dev:starter": "pnpm --filter @tampiloka/cafe-starter dev",
     "build:starter": "pnpm --filter @tampiloka/cafe-starter build",
     "typecheck": "pnpm -r typecheck",
+    "build:workspace-ui": "pnpm --filter @tampiloka/cafe-workspace build",
     "test:core": "pnpm --filter @tampiloka/cafe-core test:core",
+    "test:identity": "pnpm --filter @tampiloka/cafe-core test:identity",
     "new-cafe": "node scripts/new-cafe.mjs"
   }
 }

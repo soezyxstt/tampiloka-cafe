@@ -4,6 +4,7 @@ import { getStaticCatalogSnapshot, isStaticCatalogMode } from '../../src/catalog
 import { cafeConfig, hasStaffModules, isModuleEnabled } from '../../src/config/cafe';
 import { assertCommandAllowed, CapabilityError } from '../../src/domain/capabilities';
 import { assertDemoRuntime } from '../../src/db/runtime';
+import { verifyStaffIdentityRequest } from '../../src/auth/tampiloka-identity';
 
 export const dynamic = 'force-dynamic';
 const makeId = (prefix: string) => `${prefix}_${randomUUID()}`;
@@ -17,6 +18,12 @@ export async function GET(req: NextRequest) {
       throw new CapabilityError('MODULE_DISABLED', 'Halaman ini tidak aktif dalam paket kafe ini.', 404);
     }
     const outletSlug = searchParams.get('outlet') || cafeConfig.venue.outletSlug;
+    if (surface === 'staff') {
+      const staffAuth = await verifyStaffIdentityRequest(req.headers, { outletId: outletSlug });
+      if (!staffAuth.ok) {
+        throw new CapabilityError(staffAuth.code, staffAuth.message, staffAuth.status);
+      }
+    }
     let snapshot;
     if (isStaticCatalogMode()) {
       if (outletSlug !== cafeConfig.venue.outletSlug) throw new CapabilityError('OUTLET_NOT_FOUND', 'Kedai tidak ditemukan.', 404);
@@ -68,6 +75,14 @@ export async function POST(req: NextRequest) {
     }
     const { command, payload } = body;
     const surface = body.surface === 'staff' ? 'staff' : 'customer';
+    if (surface === 'staff') {
+      const staffAuth = await verifyStaffIdentityRequest(req.headers, {
+        outletId: typeof payload.outletId === 'string' ? payload.outletId : cafeConfig.venue.outletSlug,
+      });
+      if (!staffAuth.ok) {
+        throw new CapabilityError(staffAuth.code, staffAuth.message, staffAuth.status);
+      }
+    }
     assertCommandAllowed(command, payload, { modules: cafeConfig.modules, surface, demo: true });
 
     // Staff assurance check (Spec 4.2, A04: customer OTP login alone does not grant staff API access)
