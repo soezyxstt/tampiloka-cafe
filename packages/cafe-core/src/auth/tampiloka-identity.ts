@@ -5,6 +5,10 @@ export type CafeStaffRole = 'owner' | 'admin' | 'manager' | 'cashier' | 'kitchen
 export interface TampilokaIdentityConfig {
   identityBaseUrl: string;
   organizationId: string;
+  /** Core service_instance ID registered in tampiloka-core */
+  serviceInstanceId?: string;
+  /** Default Core outlet ID registered in tampiloka-core */
+  coreOutletId?: string;
   audience?: string;
   introspectionApiKey?: string;
   localJwks?: JSONWebKeySet;
@@ -40,14 +44,15 @@ export function getIdentityConfigFromEnv(): TampilokaIdentityConfig | null {
   return {
     identityBaseUrl: identityBaseUrl.replace(/\/$/, ''),
     organizationId,
+    serviceInstanceId: process.env.TAMPILOKA_SERVICE_INSTANCE_ID?.trim() || undefined,
+    coreOutletId: process.env.TAMPILOKA_OUTLET_ID?.trim() || undefined,
     audience: process.env.TAMPILOKA_AUTH_AUDIENCE?.trim() || undefined,
     introspectionApiKey: process.env.TAMPILOKA_INTROSPECTION_API_KEY?.trim() || undefined,
   };
 }
 
 export function isExplicitDemoAuthBypassAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  // Never allow demo auth bypass in production
-  if (env.NODE_ENV === 'production') return false;
+  if (env.NODE_ENV === 'production' || env.CAFE_RUNTIME_MODE === 'production') return false;
   return env.CAFE_EXPLICIT_DEMO_AUTH_BYPASS === '1';
 }
 
@@ -55,6 +60,7 @@ export async function verifyStaffIdentityRequest(
   headers: Headers,
   options: {
     outletId?: string | null;
+    serviceInstanceId?: string | null;
     allowedRoles?: CafeStaffRole[];
     requiredPermission?: string;
     config?: TampilokaIdentityConfig | null;
@@ -63,11 +69,11 @@ export async function verifyStaffIdentityRequest(
 ): Promise<StaffAuthResult> {
   const config = options.config === undefined ? getIdentityConfigFromEnv() : options.config;
 
-  // Fail-closed by default when Tampiloka Identity is not configured.
-  // Demo passthrough requires explicit non-production opt-in.
   if (!config) {
     const allowDemo =
-      options.explicitDemoBypass === true && process.env.NODE_ENV !== 'production'
+      options.explicitDemoBypass === true &&
+      process.env.NODE_ENV !== 'production' &&
+      process.env.CAFE_RUNTIME_MODE !== 'production'
         ? true
         : options.explicitDemoBypass === undefined && isExplicitDemoAuthBypassAllowed();
 
@@ -131,13 +137,17 @@ export async function verifyStaffIdentityRequest(
     introspectHeaders['x-tampiloka-introspect-key'] = config.introspectionApiKey;
   }
 
+  const resolvedOutletId = options.outletId ?? config.coreOutletId ?? null;
+  const resolvedServiceInstanceId = options.serviceInstanceId ?? config.serviceInstanceId ?? null;
+
   const res = await fetchFn(`${config.identityBaseUrl}/v1/access/introspect`, {
     method: 'POST',
     headers: introspectHeaders,
     body: JSON.stringify({
       userId,
       organizationId: config.organizationId,
-      outletId: options.outletId ?? null,
+      outletId: resolvedOutletId,
+      serviceInstanceId: resolvedServiceInstanceId,
       allowedRoles: options.allowedRoles ?? ['owner', 'admin', 'manager', 'cashier', 'kitchen', 'staff'],
       requiredPermission: options.requiredPermission,
     }),
@@ -164,7 +174,7 @@ export async function verifyStaffIdentityRequest(
       ok: false,
       status: 403,
       code: 'AUTH_ACCESS_DENIED',
-      message: 'Akses ke outlet ini tidak diizinkan atau telah dicabut.',
+      message: 'Akses ke outlet atau layanan ini tidak diizinkan atau telah dicabut.',
     };
   }
 

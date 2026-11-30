@@ -1,30 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-
-export interface CafeMenuItem {
-  id: string;
-  name: string;
-  category?: string;
-  priceIdr: number;
-  available?: boolean;
-}
-
-export interface CafeTable {
-  id: string;
-  code: string;
-  area?: string;
-  seats?: number;
-  status?: 'AVAILABLE' | 'OCCUPIED' | string;
-}
-
-export interface CafeOrder {
-  id: string;
-  tableCode?: string;
-  customerName?: string;
-  status: 'NEW' | 'PREPARING' | 'READY' | 'SERVED' | string;
-  totalIdr: number;
-  items: Array<{ name: string; quantity: number; priceIdr: number }>;
-  createdAt?: string;
-}
+import {
+  createCafeApiClient,
+  type CafeBillSummary,
+  type CafeMenuItem,
+  type CafeOrderUnit,
+  type CafeTable,
+} from './client.js';
 
 export interface CafeReceiptPayload {
   title: string;
@@ -38,8 +19,10 @@ export interface CafeWorkspaceProps {
   organizationName: string;
   outletSlug: string;
   outletName: string;
+  coreOutletId?: string;
+  serviceInstanceId?: string;
   apiBaseUrl: string;
-  accessToken?: string | null;
+  getAccessToken?: () => Promise<string | null> | string | null;
   roleLabel?: string;
   onPrintReceipt?: (payload: CafeReceiptPayload) => Promise<void> | void;
   onNotify?: (payload: { title: string; body: string }) => Promise<void> | void;
@@ -54,106 +37,65 @@ function formatIdr(amount: number): string {
 }
 
 /**
- * Full-featured, framework-agnostic Cafe POS / KDS / Table Workspace (`@tampiloka/cafe-workspace`).
- * Zero `next/*` dependencies — runs identically on Web (`app.tampiloka.site`) and Native (`tampiloka-app`).
+ * Single source of truth for Cafe POS / Kitchen (KDS) / Tables / Billing (`@tampiloka/cafe-workspace`).
+ * Consumed by both Web (`app.tampiloka.site`) and Native (`tampiloka-app`).
+ * Uses ONLY the real Cafe backend contracts (`CREATE_QUOTE`, `SUBMIT_ORDER_REQUEST`, `ACCEPT_ORDER_REQUEST`, `TRANSITION_UNITS`, `RECORD_PAYMENT`).
  */
 export function CafeWorkspace({
   organizationName,
   outletSlug,
   outletName,
+  coreOutletId,
+  serviceInstanceId,
   apiBaseUrl,
-  accessToken,
+  getAccessToken,
   roleLabel = 'Kasir',
   onPrintReceipt,
   onNotify,
 }: CafeWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<'kasir' | 'dapur' | 'meja'>('kasir');
+  const client = useMemo(
+    () =>
+      createCafeApiClient({
+        apiBaseUrl,
+        outletSlug,
+        coreOutletId,
+        serviceInstanceId,
+        getAccessToken,
+      }),
+    [apiBaseUrl, outletSlug, coreOutletId, serviceInstanceId, getAccessToken]
+  );
+
+  const [activeTab, setActiveTab] = useState<'kasir' | 'dapur' | 'meja' | 'tagihan'>('kasir');
   const [menuItems, setMenuItems] = useState<CafeMenuItem[]>([]);
   const [tables, setTables] = useState<CafeTable[]>([]);
-  const [orders, setOrders] = useState<CafeOrder[]>([]);
+  const [orderUnits, setOrderUnits] = useState<CafeOrderUnit[]>([]);
+  const [bills, setBills] = useState<CafeBillSummary[]>([]);
   const [resolvedOutletName, setResolvedOutletName] = useState(outletName);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
 
-  // POS cart state
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedTableCode, setSelectedTableCode] = useState<string>('TAKEAWAY');
+  const [selectedTableId, setSelectedTableId] = useState<string>('TAKEAWAY');
   const [customerName, setCustomerName] = useState('');
   const [cart, setCart] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
-
-  const authHeaders = useCallback((): Record<string, string> => {
-    const h: Record<string, string> = { 'content-type': 'application/json' };
-    if (accessToken) h.authorization = `Bearer ${accessToken}`;
-    return h;
-  }, [accessToken]);
 
   const fetchSnapshot = useCallback(async () => {
     setLoading(true);
     setApiError(null);
     try {
-      const url = `${apiBaseUrl.replace(/\/$/, '')}/api/snapshot?surface=staff&outlet=${encodeURIComponent(outletSlug)}`;
-      const res = await fetch(url, { headers: authHeaders() });
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        throw new Error(errBody?.error?.message || `HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as {
-        data?: {
-          outlet?: { name?: string };
-          menuItems?: Array<{ id: string; name: string; categoryName?: string; priceIdr?: number; available?: boolean }>;
-          tables?: Array<{ id: string; code?: string; name?: string; area?: string; seats?: number; status?: string }>;
-          orders?: Array<{
-            id: string;
-            tableCode?: string;
-            customerName?: string;
-            status?: string;
-            totalIdr?: number;
-            items?: Array<{ name?: string; itemName?: string; quantity?: number; priceIdr?: number }>;
-            createdAt?: string;
-          }>;
-        };
-      };
-      if (json.data?.outlet?.name) setResolvedOutletName(json.data.outlet.name);
-      setMenuItems(
-        (json.data?.menuItems ?? []).map((m) => ({
-          id: m.id,
-          name: m.name,
-          category: m.categoryName ?? 'Menu',
-          priceIdr: Number(m.priceIdr ?? 0),
-          available: m.available !== false,
-        }))
-      );
-      setTables(
-        (json.data?.tables ?? []).map((t) => ({
-          id: t.id,
-          code: t.code || t.name || t.id,
-          area: t.area,
-          seats: t.seats,
-          status: t.status ?? 'AVAILABLE',
-        }))
-      );
-      setOrders(
-        (json.data?.orders ?? []).map((o) => ({
-          id: o.id,
-          tableCode: o.tableCode,
-          customerName: o.customerName,
-          status: o.status ?? 'NEW',
-          totalIdr: Number(o.totalIdr ?? 0),
-          items: (o.items ?? []).map((i) => ({
-            name: i.name || i.itemName || 'Item',
-            quantity: Number(i.quantity ?? 1),
-            priceIdr: Number(i.priceIdr ?? 0),
-          })),
-          createdAt: o.createdAt,
-        }))
-      );
+      const snap = await client.getStaffSnapshot();
+      setResolvedOutletName(snap.outletName);
+      setMenuItems(snap.menuItems);
+      setTables(snap.tables);
+      setOrderUnits(snap.orderUnits);
+      setBills(snap.bills);
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Gagal memuat snapshot Cafe');
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, outletSlug, authHeaders]);
+  }, [client]);
 
   useEffect(() => {
     void fetchSnapshot();
@@ -163,7 +105,7 @@ export function CafeWorkspace({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return menuItems;
     return menuItems.filter(
-      (m) => m.name.toLowerCase().includes(q) || (m.category ?? '').toLowerCase().includes(q)
+      (m) => m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q)
     );
   }, [menuItems, searchQuery]);
 
@@ -194,37 +136,34 @@ export function CafeWorkspace({
     });
   }
 
-  async function submitPosOrder() {
+  async function submitRealPosOrder() {
     if (cartLines.length === 0) return;
     setSubmitting(true);
     setApiError(null);
     try {
-      const res = await fetch(`${apiBaseUrl.replace(/\/$/, '')}/api/snapshot`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          surface: 'staff',
-          command: 'POS_CREATE_ORDER',
-          payload: {
-            outletId: outletSlug,
-            tableCode: selectedTableCode,
-            customerName: customerName.trim() || 'Tamu Kasir',
-            items: cartLines.map((l) => ({
-              menuItemId: l.item.id,
-              quantity: l.qty,
-            })),
-          },
-        }),
+      const orderChannel = selectedTableId === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
+      const quoteRes = await client.createQuote({
+        tableId: orderChannel === 'DINE_IN' ? selectedTableId : undefined,
+        orderChannel,
+        items: cartLines.map((l) => ({ menuItemId: l.item.id, quantity: l.qty })),
       });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        throw new Error(body?.error?.message || `Gagal membuat pesanan (HTTP ${res.status})`);
+      const quoteId = String((quoteRes.result as { id?: string; quoteId?: string })?.id ?? (quoteRes.result as { quoteId?: string })?.quoteId ?? '');
+      if (!quoteId) throw new Error('Quote ID tidak dikembalikan oleh backend Cafe');
+
+      const submitRes = await client.submitOrderRequest({
+        quoteId,
+        customerName: customerName.trim() || 'Tamu Kasir',
+        idempotencyKey: `pos_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      });
+      const orderRequestId = String((submitRes.result as { id?: string; orderRequestId?: string })?.id ?? '');
+      if (orderRequestId) {
+        await client.acceptOrderRequest({ orderRequestId });
       }
-      const orderId = `POS-${Date.now().toString(36).toUpperCase()}`;
+
       if (onPrintReceipt) {
         await onPrintReceipt({
           title: `Struk ${resolvedOutletName}`,
-          orderId,
+          orderId: orderRequestId || quoteId,
           outletName: resolvedOutletName,
           lines: cartLines.map((l) => ({
             label: `${l.qty}x ${l.item.name}`,
@@ -235,7 +174,7 @@ export function CafeWorkspace({
       }
       if (onNotify) {
         await onNotify({
-          title: `Pesanan Baru (${selectedTableCode})`,
+          title: `Pesanan Baru (${orderChannel})`,
           body: `${cartLines.length} menu · ${formatIdr(cartTotal)}`,
         });
       }
@@ -249,24 +188,37 @@ export function CafeWorkspace({
     }
   }
 
-  async function advanceOrderStatus(orderId: string, nextStatus: string) {
+  async function transitionUnit(unitId: string, targetStatus: string) {
     setApiError(null);
     try {
-      const res = await fetch(`${apiBaseUrl.replace(/\/$/, '')}/api/snapshot`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          surface: 'staff',
-          command: 'KITCHEN_UPDATE_ORDER_STATUS',
-          payload: { outletId: outletSlug, orderId, status: nextStatus },
-        }),
+      await client.transitionOrderUnits({ unitIds: [unitId], targetStatus });
+      await fetchSnapshot();
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Gagal memperbarui status dapur');
+    }
+  }
+
+  async function payBillCash(bill: CafeBillSummary) {
+    setApiError(null);
+    try {
+      await client.recordBillPayment({
+        billId: bill.id,
+        amountIdr: bill.balanceIdr,
+        method: 'CASH',
+        idempotencyKey: `pay_${bill.id}_${Date.now()}`,
       });
-      if (!res.ok) {
-        throw new Error(`Gagal memperbarui status dapur (HTTP ${res.status})`);
+      if (onPrintReceipt) {
+        await onPrintReceipt({
+          title: `Struk Lunas ${resolvedOutletName}`,
+          orderId: bill.id,
+          outletName: resolvedOutletName,
+          lines: [{ label: `Pembayaran Tunai (${bill.customerName || 'Tamu'})`, amountIdr: bill.balanceIdr }],
+          totalIdr: bill.balanceIdr,
+        });
       }
       await fetchSnapshot();
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Gagal memperbarui status');
+      setApiError(err instanceof Error ? err.message : 'Gagal mencatat pembayaran');
     }
   }
 
@@ -320,8 +272,8 @@ export function CafeWorkspace({
         </div>
       </header>
 
-      <div style={{ display: 'flex', gap: '8px' }}>
-        {(['kasir', 'dapur', 'meja'] as const).map((tab) => (
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+        {(['kasir', 'dapur', 'meja', 'tagihan'] as const).map((tab) => (
           <button
             key={tab}
             type="button"
@@ -338,7 +290,13 @@ export function CafeWorkspace({
               textTransform: 'capitalize',
             }}
           >
-            {tab === 'kasir' ? `Kasir (${menuItems.length})` : tab === 'dapur' ? `Dapur (${orders.length})` : `Meja (${tables.length})`}
+            {tab === 'kasir'
+              ? `Kasir (${menuItems.length})`
+              : tab === 'dapur'
+                ? `Dapur (${orderUnits.length})`
+                : tab === 'meja'
+                  ? `Meja (${tables.length})`
+                  : `Tagihan (${bills.length})`}
           </button>
         ))}
       </div>
@@ -389,13 +347,13 @@ export function CafeWorkspace({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '14px', borderRadius: '16px', background: '#fafaf9', border: '1px solid #e4e4e7' }}>
             <div style={{ fontSize: '14px', fontWeight: 700 }}>Keranjang Kasir</div>
             <select
-              value={selectedTableCode}
-              onChange={(e) => setSelectedTableCode(e.target.value)}
+              value={selectedTableId}
+              onChange={(e) => setSelectedTableId(e.target.value)}
               style={{ padding: '8px', borderRadius: '10px', border: '1px solid #e4e4e7', background: '#ffffff', fontSize: '13px' }}
             >
               <option value="TAKEAWAY">Takeaway / Bawa Pulang</option>
               {tables.map((t) => (
-                <option key={t.id} value={t.code}>
+                <option key={t.id} value={t.id}>
                   Meja {t.code} {t.area ? `(${t.area})` : ''}
                 </option>
               ))}
@@ -413,17 +371,11 @@ export function CafeWorkspace({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {cartLines.map(({ item, qty, lineTotal }) => (
                   <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
-                    <span>
-                      {qty}× {item.name}
-                    </span>
+                    <span>{qty}× {item.name}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <span>{formatIdr(lineTotal)}</span>
-                      <button type="button" onClick={() => updateQty(item.id, -1)} style={{ padding: '2px 7px', borderRadius: '6px', border: '1px solid #d4d4d8', cursor: 'pointer' }}>
-                        -
-                      </button>
-                      <button type="button" onClick={() => updateQty(item.id, 1)} style={{ padding: '2px 7px', borderRadius: '6px', border: '1px solid #d4d4d8', cursor: 'pointer' }}>
-                        +
-                      </button>
+                      <button type="button" onClick={() => updateQty(item.id, -1)} style={{ padding: '2px 7px', borderRadius: '6px', border: '1px solid #d4d4d8', cursor: 'pointer' }}>-</button>
+                      <button type="button" onClick={() => updateQty(item.id, 1)} style={{ padding: '2px 7px', borderRadius: '6px', border: '1px solid #d4d4d8', cursor: 'pointer' }}>+</button>
                     </div>
                   </div>
                 ))}
@@ -436,7 +388,7 @@ export function CafeWorkspace({
             <button
               type="button"
               disabled={submitting || cartLines.length === 0}
-              onClick={() => void submitPosOrder()}
+              onClick={() => void submitRealPosOrder()}
               style={{
                 padding: '10px 14px',
                 borderRadius: '999px',
@@ -456,37 +408,28 @@ export function CafeWorkspace({
       )}
 
       {!loading && activeTab === 'dapur' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '12px' }}>
-          {orders.length === 0 ? (
-            <div style={{ fontSize: '13px', color: '#71717a' }}>Belum ada antrean pesanan di dapur.</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '12px' }}>
+          {orderUnits.length === 0 ? (
+            <div style={{ fontSize: '13px', color: '#71717a' }}>Belum ada antrean unit di dapur.</div>
           ) : (
-            orders.map((order) => (
-              <div key={order.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 700 }}>
-                  <span>{order.tableCode || 'Takeaway'} · {order.customerName || 'Tamu'}</span>
-                  <span>{order.status}</span>
-                </div>
-                <ul style={{ margin: 0, paddingLeft: '16px', fontSize: '12px' }}>
-                  {order.items.map((i, idx) => (
-                    <li key={idx}>
-                      {i.quantity}× {i.name}
-                    </li>
-                  ))}
-                </ul>
-                <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
-                  {order.status === 'NEW' && (
-                    <button type="button" onClick={() => void advanceOrderStatus(order.id, 'PREPARING')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
-                      Mulai Siapkan
+            orderUnits.map((unit) => (
+              <div key={unit.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '13px', fontWeight: 700 }}>{unit.itemName}</div>
+                <div style={{ fontSize: '12px', color: '#71717a' }}>Status: {unit.fulfillmentStatus}</div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {unit.fulfillmentStatus === 'QUEUED' && (
+                    <button type="button" onClick={() => void transitionUnit(unit.id, 'IN_PROGRESS')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
+                      Proses
                     </button>
                   )}
-                  {order.status === 'PREPARING' && (
-                    <button type="button" onClick={() => void advanceOrderStatus(order.id, 'READY')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
+                  {unit.fulfillmentStatus === 'IN_PROGRESS' && (
+                    <button type="button" onClick={() => void transitionUnit(unit.id, 'READY')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
                       Siap Saji
                     </button>
                   )}
-                  {order.status === 'READY' && (
-                    <button type="button" onClick={() => void advanceOrderStatus(order.id, 'SERVED')} style={{ padding: '6px 10px', borderRadius: '999px', border: '1px solid #18181b', background: '#fff', color: '#18181b', fontSize: '12px', cursor: 'pointer' }}>
-                      Tandai Selesai
+                  {unit.fulfillmentStatus === 'READY' && (
+                    <button type="button" onClick={() => void transitionUnit(unit.id, 'SERVED')} style={{ padding: '6px 10px', borderRadius: '999px', border: '1px solid #18181b', background: '#fff', color: '#18181b', fontSize: '12px', cursor: 'pointer' }}>
+                      Disajikan
                     </button>
                   )}
                 </div>
@@ -503,7 +446,7 @@ export function CafeWorkspace({
               key={t.id}
               type="button"
               onClick={() => {
-                setSelectedTableCode(t.code);
+                setSelectedTableId(t.id);
                 setActiveTab('kasir');
               }}
               style={{
@@ -520,6 +463,30 @@ export function CafeWorkspace({
               <div style={{ fontSize: '11px', fontWeight: 600, marginTop: '6px' }}>{t.status === 'OCCUPIED' ? 'Terisi' : 'Tersedia'}</div>
             </button>
           ))}
+        </div>
+      )}
+
+      {!loading && activeTab === 'tagihan' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '12px' }}>
+          {bills.length === 0 ? (
+            <div style={{ fontSize: '13px', color: '#71717a' }}>Tidak ada tagihan terbuka.</div>
+          ) : (
+            bills.map((bill) => (
+              <div key={bill.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ fontSize: '13px', fontWeight: 700 }}>{bill.customerName || 'Tamu'} · {bill.tableCode || 'Takeaway'}</div>
+                <div style={{ fontSize: '12px', color: '#71717a' }}>Sisa: {formatIdr(bill.balanceIdr)} ({bill.status})</div>
+                {bill.balanceIdr > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void payBillCash(bill)}
+                    style={{ marginTop: '4px', padding: '6px 12px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Terima Tunai & Cetak Struk
+                  </button>
+                )}
+              </div>
+            ))
+          )}
         </div>
       )}
     </section>

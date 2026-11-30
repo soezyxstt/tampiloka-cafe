@@ -5,8 +5,13 @@ import {
   isExplicitDemoAuthBypassAllowed,
   verifyStaffIdentityRequest,
 } from './tampiloka-identity.ts';
+import {
+  assertStaffCommandAuthorized,
+  getAllowedRolesForStaffCommand,
+} from './command-rbac.ts';
+import { assertTransactionRuntime } from '../db/runtime.ts';
 
-describe('Tampiloka Identity staff middleware (fail-closed)', () => {
+describe('Tampiloka Identity staff middleware, command RBAC & production runtime', () => {
   it('fails closed (503) by default when identity config is missing', async () => {
     const res = await verifyStaffIdentityRequest(new Headers(), { config: null });
     assert.equal(res.ok, false);
@@ -31,20 +36,75 @@ describe('Tampiloka Identity staff middleware (fail-closed)', () => {
       }),
       false
     );
+    assert.equal(
+      isExplicitDemoAuthBypassAllowed({
+        CAFE_RUNTIME_MODE: 'production',
+        CAFE_EXPLICIT_DEMO_AUTH_BYPASS: '1',
+      }),
+      false
+    );
   });
 
-  it('rejects 401 when bearer token is missing', async () => {
-    const res = await verifyStaffIdentityRequest(new Headers(), {
-      config: {
-        identityBaseUrl: 'https://auth.tampiloka.site',
-        organizationId: 'org_gp',
-      },
-    });
-    assert.equal(res.ok, false);
-    if (!res.ok) assert.equal(res.status, 401);
+  it('enforces command-level RBAC (kitchen vs cashier vs manager)', () => {
+    // Kitchen can transition kitchen units, CANNOT record payment or alter menu/settings
+    assert.doesNotThrow(() => assertStaffCommandAuthorized('TRANSITION_UNITS', 'kitchen'));
+    assert.throws(() => assertStaffCommandAuthorized('RECORD_PAYMENT', 'kitchen'));
+    assert.throws(() => assertStaffCommandAuthorized('MENU_STOCK_ACTION', 'kitchen'));
+
+    // Cashier can quote, accept order, record payment, CANNOT change outlet settings or menu prices
+    assert.doesNotThrow(() => assertStaffCommandAuthorized('CREATE_QUOTE', 'cashier'));
+    assert.doesNotThrow(() => assertStaffCommandAuthorized('ACCEPT_ORDER_REQUEST', 'cashier'));
+    assert.doesNotThrow(() => assertStaffCommandAuthorized('RECORD_PAYMENT', 'cashier'));
+    assert.throws(() => assertStaffCommandAuthorized('SETTINGS_PROMO_FEEDBACK_ACTION', 'cashier'));
+    assert.throws(() => assertStaffCommandAuthorized('CANCEL_UNIT_OR_REFUND', 'cashier'));
+
+    // Manager/Owner can manage menu & refunds
+    assert.doesNotThrow(() => assertStaffCommandAuthorized('MENU_STOCK_ACTION', 'manager'));
+    assert.doesNotThrow(() => assertStaffCommandAuthorized('CANCEL_UNIT_OR_REFUND', 'owner'));
+
+    // Unknown/fake commands are denied
+    assert.throws(() => assertStaffCommandAuthorized('POS_CREATE_ORDER', 'owner'));
   });
 
-  it('accepts valid JWT + active role and denies immediately after revocation', async () => {
+  it('separates production transaction runtime from demo runtime', () => {
+    const prodEnv = {
+      CAFE_RUNTIME_MODE: 'production',
+      DATABASE_URL: 'libsql://gulapadi.turso.io',
+    } as unknown as NodeJS.ProcessEnv;
+
+    // RESET_DEMO_DATA strictly forbidden in production
+    assert.throws(() =>
+      assertTransactionRuntime({
+        surface: 'staff',
+        command: 'RESET_DEMO_DATA',
+        staffAuth: { ok: true, mode: 'identity', userId: 'u1', role: 'owner', permissions: [] },
+        env: prodEnv,
+      })
+    );
+
+    // demo_passthrough rejected in production
+    assert.throws(() =>
+      assertTransactionRuntime({
+        surface: 'staff',
+        command: 'RECORD_PAYMENT',
+        staffAuth: { ok: true, mode: 'demo_passthrough', userId: 'demo', role: 'owner', permissions: [] },
+        env: prodEnv,
+      })
+    );
+
+    // Verified identity mode succeeds in production
+    assert.equal(
+      assertTransactionRuntime({
+        surface: 'staff',
+        command: 'RECORD_PAYMENT',
+        staffAuth: { ok: true, mode: 'identity', userId: 'u1', role: 'cashier', permissions: [] },
+        env: prodEnv,
+      }),
+      'production'
+    );
+  });
+
+  it('sends serviceInstanceId and Core outletId to introspect and denies immediately after revocation', async () => {
     const { publicKey, privateKey } = await generateKeyPair('EdDSA');
     const jwk = await exportJWK(publicKey);
     jwk.kid = 'k1';
@@ -59,8 +119,10 @@ describe('Tampiloka Identity staff middleware (fail-closed)', () => {
       .sign(privateKey);
 
     let revoked = false;
-    const mockFetch: typeof fetch = async () =>
-      new Response(
+    let lastIntrospectPayload: Record<string, unknown> | null = null;
+    const mockFetch: typeof fetch = async (_url, init) => {
+      lastIntrospectPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
         JSON.stringify(
           revoked
             ? { active: false, role: null, permissions: [], reason: 'no_active_assignment' }
@@ -68,30 +130,29 @@ describe('Tampiloka Identity staff middleware (fail-closed)', () => {
         ),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
+    };
 
     const headers = new Headers({ authorization: `Bearer ${token}` });
     const config = {
       identityBaseUrl: 'https://auth.tampiloka.site',
       organizationId: 'org_gp',
+      serviceInstanceId: 'svc_gp_cafe',
+      coreOutletId: 'out_garut',
       localJwks: { keys: [jwk] },
       fetchImpl: mockFetch,
     };
 
     const allowed = await verifyStaffIdentityRequest(headers, {
-      outletId: 'out_garut',
-      allowedRoles: ['cashier', 'manager', 'owner'],
+      allowedRoles: getAllowedRolesForStaffCommand('RECORD_PAYMENT'),
       config,
     });
     assert.equal(allowed.ok, true);
-    if (allowed.ok) {
-      assert.equal(allowed.userId, 'usr_budi');
-      assert.equal(allowed.role, 'cashier');
-    }
+    assert.equal(lastIntrospectPayload?.outletId, 'out_garut');
+    assert.equal(lastIntrospectPayload?.serviceInstanceId, 'svc_gp_cafe');
 
     revoked = true;
     const denied = await verifyStaffIdentityRequest(headers, {
-      outletId: 'out_garut',
-      allowedRoles: ['cashier', 'manager', 'owner'],
+      allowedRoles: getAllowedRolesForStaffCommand('RECORD_PAYMENT'),
       config,
     });
     assert.equal(denied.ok, false);

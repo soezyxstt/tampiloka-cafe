@@ -3,8 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { getStaticCatalogSnapshot, isStaticCatalogMode } from '../../src/catalog/static-catalog';
 import { cafeConfig, hasStaffModules, isModuleEnabled } from '../../src/config/cafe';
 import { assertCommandAllowed, CapabilityError } from '../../src/domain/capabilities';
-import { assertDemoRuntime } from '../../src/db/runtime';
+import { assertTransactionRuntime } from '../../src/db/runtime';
 import { verifyStaffIdentityRequest } from '../../src/auth/tampiloka-identity';
+import {
+  assertStaffCommandAuthorized,
+  getAllowedRolesForStaffCommand,
+} from '../../src/auth/command-rbac';
 
 export const dynamic = 'force-dynamic';
 const makeId = (prefix: string) => `${prefix}_${randomUUID()}`;
@@ -18,8 +22,14 @@ export async function GET(req: NextRequest) {
       throw new CapabilityError('MODULE_DISABLED', 'Halaman ini tidak aktif dalam paket kafe ini.', 404);
     }
     const outletSlug = searchParams.get('outlet') || cafeConfig.venue.outletSlug;
+    const coreOutletId = req.headers.get('x-tampiloka-outlet-id') || undefined;
+    const serviceInstanceId = req.headers.get('x-tampiloka-service-id') || undefined;
+    let staffAuth: Awaited<ReturnType<typeof verifyStaffIdentityRequest>> | undefined;
     if (surface === 'staff') {
-      const staffAuth = await verifyStaffIdentityRequest(req.headers, { outletId: outletSlug });
+      staffAuth = await verifyStaffIdentityRequest(req.headers, {
+        outletId: coreOutletId,
+        serviceInstanceId,
+      });
       if (!staffAuth.ok) {
         throw new CapabilityError(staffAuth.code, staffAuth.message, staffAuth.status);
       }
@@ -29,7 +39,7 @@ export async function GET(req: NextRequest) {
       if (outletSlug !== cafeConfig.venue.outletSlug) throw new CapabilityError('OUTLET_NOT_FOUND', 'Kedai tidak ditemukan.', 404);
       snapshot = getStaticCatalogSnapshot();
     } else {
-      assertDemoRuntime();
+      assertTransactionRuntime({ surface, staffAuth });
       const { getFullApplicationSnapshot, getSurfaceSnapshot } = await import('../../src/db/service');
       const full = await getFullApplicationSnapshot(outletSlug);
       snapshot = getSurfaceSnapshot(full, surface, searchParams.get('table') || undefined, searchParams.get('principal') || undefined);
@@ -68,22 +78,48 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const requestId = makeId('req');
   try {
-    assertDemoRuntime();
     const body = await req.json();
     if (!body || typeof body !== 'object' || typeof body.command !== 'string' || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
       throw new CapabilityError('INVALID_REQUEST', 'Perintah dan data permintaan wajib diisi.', 400);
     }
-    const { command, payload } = body;
+    const { command } = body;
+    let payload = body.payload as Record<string, any>;
     const surface = body.surface === 'staff' ? 'staff' : 'customer';
+    const outletSlug = typeof payload.outletSlug === 'string' ? payload.outletSlug : cafeConfig.venue.outletSlug;
+    const coreOutletId =
+      req.headers.get('x-tampiloka-outlet-id') ||
+      (typeof payload.coreOutletId === 'string' ? payload.coreOutletId : undefined);
+    const serviceInstanceId =
+      req.headers.get('x-tampiloka-service-id') ||
+      (typeof payload.serviceInstanceId === 'string' ? payload.serviceInstanceId : undefined);
+
+    let staffAuth: Awaited<ReturnType<typeof verifyStaffIdentityRequest>> | undefined;
     if (surface === 'staff') {
-      const staffAuth = await verifyStaffIdentityRequest(req.headers, {
-        outletId: typeof payload.outletId === 'string' ? payload.outletId : cafeConfig.venue.outletSlug,
+      const allowedRoles = getAllowedRolesForStaffCommand(command);
+      staffAuth = await verifyStaffIdentityRequest(req.headers, {
+        outletId: coreOutletId,
+        serviceInstanceId,
+        allowedRoles,
       });
       if (!staffAuth.ok) {
         throw new CapabilityError(staffAuth.code, staffAuth.message, staffAuth.status);
       }
+      assertStaffCommandAuthorized(command, staffAuth.role);
+      // Inject server-verified actor identity & role (never trust client-supplied staffId/role)
+      payload = {
+        ...payload,
+        actorUserId: staffAuth.userId,
+        actorRole: staffAuth.role,
+        staffId: staffAuth.userId,
+      };
     }
-    assertCommandAllowed(command, payload, { modules: cafeConfig.modules, surface, demo: true });
+
+    const runtimeMode = assertTransactionRuntime({ surface, command, staffAuth });
+    assertCommandAllowed(command, payload, {
+      modules: cafeConfig.modules,
+      surface,
+      demo: runtimeMode === 'demo',
+    });
 
     // Staff assurance check (Spec 4.2, A04: customer OTP login alone does not grant staff API access)
     if (payload?.staffLoginMethod === 'CUSTOMER_OTP_ONLY') {
@@ -211,7 +247,12 @@ export async function POST(req: NextRequest) {
         );
     }
 
-    const updatedSnapshot = getSurfaceSnapshot(await getFullApplicationSnapshot(), surface, body.tableId || payload.tableId, body.principalId || payload.principalId);
+    const updatedSnapshot = getSurfaceSnapshot(
+      await getFullApplicationSnapshot(outletSlug),
+      surface,
+      body.tableId || payload.tableId,
+      body.principalId || payload.principalId,
+    );
 
     return NextResponse.json({
       data: {
