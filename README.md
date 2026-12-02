@@ -105,3 +105,23 @@ pnpm --filter @tampiloka/cafe-demo deploy
 
 - **Mode katalog baca-saja (`modules: ["catalog"]`):** Dapat langsung dipakai produksi dari `content/menu.json` dan `content/tables.json` tanpa database atau login staf.
 - **Mode transaksional (Ordering, POS, Dapur, Pembayaran):** Saat ini membutuhkan `CAFE_DEMO_DB=1` (PGlite lokal) untuk demonstrasi. Sebelum menerima transaksi dan pembayaran sungguhan, siapkan autentikasi sesi staf/pelanggan di server, database produksi, dan adapter payment gateway dengan verifikasi webhook. Detail teknis lengkap tersedia di `packages/cafe-core/docs/runtime.md`.
+
+## Hubungkan backend POS staging ke CLI klien
+
+Gunakan build Node.js milik app klien (`pnpm --filter @tampiloka/cafe-<slug> build`
+dan `pnpm --filter @tampiloka/cafe-<slug> exec next start`) di origin HTTPS staging.
+Deploy CLI dapat memeriksa backend melalui `GET /api/v1/deployment`. Endpoint ini
+memeriksa mode runtime, konfigurasi Identity, koneksi PostgreSQL/Turso, serta
+ID tenant dan outlet yang dipakai transaksi, serta fingerprint konfigurasi klien yang telah dibangun. Gunakan database staging tersendiri dan
+auth-scope Audience Identity. Token profil landing tidak dapat mengakses POS.
+
+Konfigurasikan `CAFE_RUNTIME_MODE=production`, `CAFE_DEMO_DB=0`,
+`TAMPILOKA_PROJECT_ID`, `TAMPILOKA_IDENTITY_URL`, `TAMPILOKA_ORG_ID`,
+`TAMPILOKA_SERVICE_INSTANCE_ID`, `TAMPILOKA_OUTLET_ID` serta
+`TAMPILOKA_INTROSPECTION_API_KEY` via konfigurasi runtime Infisical Tampiloka.
+Catat ID nonrahasia dari preflight CLI sebelum menyiapkan backend. Standard
+audience adalah origin Identity. Tetapkan `TAMPILOKA_AUTH_AUDIENCE` hanya bila
+Identity Anda menerbitkan token untuk audience POS khusus.
+
+Untuk memakai metadata dan modul dari proyek hasil `tampiloka new-cafe`, jalankan
+`pnpm new-cafe --slug <slug> --config <folder-proyek>/config/cafe.json` di repo ini.

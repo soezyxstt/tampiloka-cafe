@@ -114,6 +114,7 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
       .setProtectedHeader({ alg: 'EdDSA', kid: 'k1' })
       .setSubject('usr_budi')
       .setIssuer('https://auth.tampiloka.site')
+      .setAudience('https://auth.tampiloka.site')
       .setIssuedAt()
       .setExpirationTime('5m')
       .sign(privateKey);
@@ -141,6 +142,20 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
       localJwks: { keys: [jwk] },
       fetchImpl: mockFetch,
     };
+
+    const landingToken = await new SignJWT({})
+      .setProtectedHeader({ alg: 'EdDSA', kid: 'k1', typ: 'at+jwt' })
+      .setSubject('usr_budi')
+      .setIssuer('https://auth.tampiloka.site')
+      .setAudience('https://auth.tampiloka.site/api/auth/oauth2/userinfo')
+      .setExpirationTime('5m')
+      .sign(privateKey);
+    const wrongAudience = await verifyStaffIdentityRequest(
+      new Headers({ authorization: `Bearer ${landingToken}` }), { config }
+    );
+    assert.equal(wrongAudience.ok, false);
+    if (!wrongAudience.ok) assert.equal(wrongAudience.code, 'AUTH_TOKEN_INVALID');
+    assert.equal(introspectCalls.length, 0);
 
     const allowed = await verifyStaffIdentityRequest(headers, {
       allowedRoles: getAllowedRolesForStaffCommand('RECORD_PAYMENT'),
