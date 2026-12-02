@@ -167,6 +167,9 @@ test('client initialization uses configured catalog and rejects demo sample', as
   assert.equal(sql.prepare('SELECT count(*) AS n FROM menu_items').get().n, menu.items.length);
   assert.equal(sql.prepare('SELECT count(*) AS n FROM staff_outlet_roles').get().n, 0);
   assert.equal(sql.prepare('SELECT count(*) AS n FROM payment_accounts').get().n, 0);
+  const actualTables = sql.prepare('SELECT t.id, t.label, r.name AS areaName, t.qr_token AS qrToken, t.capacity, t.active FROM tables t JOIN rooms r ON r.id = t.room_id AND r.outlet_id = t.outlet_id ORDER BY t.id').all();
+  const expectedTables = tables.tables.map(table => ({ ...table, active: Number(table.active) })).sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(actualTables.map(row => ({ ...row })), expectedTables);
   assert.throws(() => sql.prepare(statements[0].sql).run(...statements[0].args));
   sql.close();
 });

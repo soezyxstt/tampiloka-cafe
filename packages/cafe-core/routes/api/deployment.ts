@@ -13,6 +13,8 @@ const canonicalConfig = JSON.stringify(rawConfig, (_key, value) => {
   return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
 });
 const configDigest = createHash('sha256').update(canonicalConfig).digest('hex');
+// Set by the managed Next build. The fronting Worker does not supply this identity.
+const buildRelease = process.env.TAMPILOKA_CAFE_BUILD_RELEASE;
 
 export async function GET() {
   const unavailable = () => Response.json({ ready: false }, { status: 503, headers });
@@ -49,6 +51,7 @@ export async function GET() {
       databaseOutletId: outlet.id,
       databaseTenantId: outlet.tenantId,
       configDigest,
+      ...(buildRelease && { buildRelease }),
       issuer: identity.identityBaseUrl,
       organizationId: identity.organizationId,
       serviceId: identity.serviceInstanceId,
