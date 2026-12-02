@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  CafeCommandError,
   createCafeApiClient,
   type CafeBillSummary,
   type CafeMenuItem,
@@ -219,7 +220,12 @@ export function CafeWorkspace({
           presenceVerified: true, idempotencyKey: crypto.randomUUID(),
         };
       }
-      const submitted = await client.submitOrderRequest(pendingOrder.current);
+      const submitted = await client.submitOrderRequest(pendingOrder.current).catch(error => {
+        if (error instanceof CafeCommandError && error.status === 409 && error.code === 'QUOTE_EXPIRED') {
+          pendingOrder.current = null;
+        }
+        throw error;
+      });
       if (!submitted.result.orderRequestId) throw new Error('Pengiriman pesanan belum dapat dikonfirmasi.');
       const accepted = await client.acceptOrderRequest({ orderRequestId: submitted.result.orderRequestId });
       if (accepted.result.state !== 'ACCEPTED' || !accepted.result.orderId) {
