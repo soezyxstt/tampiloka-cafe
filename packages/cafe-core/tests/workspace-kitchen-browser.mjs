@@ -88,10 +88,16 @@ export async function recoverCashierOrderInBrowser(baseUrl, fixture, itemName, e
 
     await page.goto(`${baseUrl}/test/kitchen`);
     const name = page.getByRole('textbox', { name: 'Nama pelanggan' });
-    await name.fill('Kasir pemulihan E2E');
+    await name.fill(' A ');
     await page.getByRole('button').filter({ hasText: itemName }).first().click();
     const quantity = page.getByRole('button', { name: `Tambah ${itemName}`, exact: true });
     const create = page.getByRole('button', { name: 'Buat pesanan' });
+    await create.click();
+    await page.getByRole('alert').filter({ hasText: 'Nama pelanggan harus terdiri dari 2–60 karakter atau dikosongkan.' }).waitFor();
+    assert.equal(quotes, 0);
+    assert.equal(submissions.length, 0);
+    assert.equal(await quantity.isEnabled(), true);
+    await name.fill('Kasir pemulihan E2E');
     await create.click();
     await page.getByText('Harga pesanan kedaluwarsa. Buat pesanan lagi untuk memakai harga terbaru.').waitFor();
     assert.equal(await name.inputValue(), 'Kasir pemulihan E2E');
