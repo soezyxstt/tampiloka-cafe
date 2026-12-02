@@ -112,3 +112,29 @@ been validated. D1 requires a Node.js runtime with `node:sqlite` (Node 22.13 or 
 Node 22.18+ recommended), not an Edge runtime. The live route gate still blocks
 transactions until real authentication, sessions and payment integration exist. Demo
 mode always uses isolated PGlite and never targets remote providers.
+
+## Portal universal
+
+Aplikasi Tampiloka memakai `/api/v1/snapshot` pada host tenant. Tetapkan
+`TAMPILOKA_ORG_ID`, `TAMPILOKA_OUTLET_ID`, dan
+`TAMPILOKA_SERVICE_INSTANCE_ID` untuk backend ini serta URL dan credential
+introspeksi Identity pada Infisical. Slug yang diminta harus sesuai dengan
+`venue.outletSlug`. Isi `CAFE_WORKSPACE_ORIGINS` dengan origin portal dan
+WebView yang telah didaftarkan, dipisahkan koma. Contoh origin WebView adalah
+`https://localhost` (Android), `capacitor://localhost` (iOS), dan
+`http://tauri.localhost` atau `tauri://localhost` (desktop). Cocokkan dengan
+origin yang benar pada installer yang diuji.
+
+Jika Core telah mengaktifkan notifikasi pesanan, masukkan credential publisher
+terbatas untuk organisasi/outlet/layanan ini sebagai
+`TAMPILOKA_PUSH_PUBLISHER_CREDENTIAL`. Snapshot API mempublikasikan event
+setelah penerimaan pesanan terkonfirmasi oleh database. Kesalahan koneksi
+publisher dicatat tanpa token atau data pelanggan. Penerimaan pesanan tetap
+berlaku jika publish gagal. Percobaan ulang penerimaan memakai ID pesanan
+yang sama dan Core mendeduplikasi event tersebut.
+
+Untuk menguji aksi dapur melalui UI terhadap backend HTTP dan SQLite lokal,
+jalankan `pnpm build:workspace-ui` lalu
+`CAFE_E2E_BROWSER=/path/to/chrome pnpm test:gula-padi`. Jika
+`CAFE_E2E_SCREENSHOTS` menunjuk ke direktori yang sudah dibuat, tes menyimpan
+tangkapan tindakan `Diambil` dan `Diantar` sebelum mengirim perubahan.
