@@ -7,7 +7,12 @@ const root = process.cwd();
 const server = await createServer({ configFile: false, root: resolve(root, 'tests/attendance-fixture'), plugins: [react()], resolve: { alias: { '@': root } }, server: { host: '127.0.0.1', port: 0, fs: { allow: [root] } } });
 await server.listen();
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-const browser = await chromium.launch({ headless: true, executablePath: '/usr/bin/chromium', args: ['--no-sandbox', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+const browser = await chromium.launch({
+ headless: true,
+ executablePath: process.env.ATTENDANCE_TEST_CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
+ chromiumSandbox: Boolean(process.env.ATTENDANCE_TEST_CHROMIUM_EXECUTABLE),
+ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+});
 const messages = {
  LOW_ACCURACY: ['Akurasi lokasi kurang baik. Ambil lokasi ulang di tempat terbuka.', 'Location accuracy is too low. Retry outdoors.'], STALE_LOCATION: ['Lokasi sudah terlalu lama. Ambil lokasi ulang.', 'Location is too old. Capture it again.'], OUTSIDE_GEOFENCE: ['Anda di luar area absensi atau akurasi lokasi kurang baik. Dekati outlet dan ambil lokasi ulang setelah pemulihan percobaan selesai.', 'You are outside the attendance area or location accuracy is too low. Move closer to the outlet and refresh your location after recovering this attempt.'], INVALID_EVIDENCE: ['Foto tidak dapat digunakan. Pulihkan percobaan ini dahulu, lalu ambil foto diri baru.', 'The photo cannot be used. Recover this attempt first, then take a new selfie.'], upload: ['Foto gagal diunggah. Periksa koneksi dan coba lagi.', 'Photo upload failed. Check your connection and try again.'], invalid: ['Foto tidak valid atau terlalu besar. Ambil ulang.', 'Photo invalid or too large. Retake it.'], unknown: ['Hasil belum diketahui. Periksa koneksi dan coba periksa lagi; jangan memulai absensi baru.', 'The result is unknown. Check your connection and retry the check; do not start a new attendance action.'], retry: ['Percobaan ulang ditolak. Status belum memastikan hasil; jangan buat absensi baru. Hubungi pengelola untuk memeriksa catatan.', 'The retry was rejected. The result is not confirmed; do not start a new attendance action. Ask an administrator to check the record.'], finalize: ['Pemulihan belum dipastikan. Data percobaan tetap disimpan; coba pulihkan lagi.', 'Recovery is not confirmed. The pending operation is retained; try recovery again.'], history: ['Riwayat tidak tersedia atau akses ditolak.', 'History is unavailable or access was denied.'], evidence: ['Foto tidak tersedia atau sudah kedaluwarsa.', 'Photo unavailable or expired.']
 };
