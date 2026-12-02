@@ -114,7 +114,7 @@ export async function verifyStaffIdentityRequest(
   try {
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.identityBaseUrl,
-      audience: config.audience,
+      audience: config.audience ?? config.identityBaseUrl,
     });
     if (typeof payload.sub !== 'string' || !payload.sub) {
       throw new Error('Missing sub claim');
