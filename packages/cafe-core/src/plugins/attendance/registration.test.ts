@@ -1,7 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAttendanceInitializer } from './registration.ts';
+import { createAttendanceRetentionRoute } from './route-handler.ts';
 import { configureAttendance } from './server-config.ts';
+
+test('retention requires a dedicated credential and signals failed deletions for retry', async () => {
+  const key = 'local-retention-test-token-at-least-32-bytes';
+  let attempts = 0;
+  const handler = createAttendanceRetentionRoute(async () => ({
+    async retain() {
+      attempts += 1;
+      return { deleted: attempts === 1 ? 0 : 1, failed: attempts === 1 ? 1 : 0 };
+    },
+  }), () => key);
+  const request = (token: string) => new Request('https://cafe.test/api/internal/attendance-retention', {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal((await handler(request('wrong-token'))).status, 401);
+  assert.equal(attempts, 0);
+  assert.equal((await handler(request(key))).status, 503);
+  assert.equal((await handler(request(key))).status, 200);
+});
 
 test('server configuration is disabled by default and initializes lazily per instance', async () => {
  assert.equal(configureAttendance(), null);

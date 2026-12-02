@@ -1,10 +1,16 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
-const server = await createServer({ configFile: 'demos/vite.config.mts', server: { host: '127.0.0.1', port: 0 } });
+const configFile = fileURLToPath(new URL('../../../../apps/demo/vite.config.mts', import.meta.url));
+const server = await createServer({ configFile, server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-const browser = await chromium.launch({ headless: true, executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
+const browser = await chromium.launch({
+ headless: true,
+ executablePath: process.env.ATTENDANCE_TEST_CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
+ chromiumSandbox: Boolean(process.env.ATTENDANCE_TEST_CHROMIUM_EXECUTABLE),
+});
 try {
  const context = await browser.newContext();
  await context.addInitScript(() => { window.__cameraCalls = 0; if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { window.__cameraCalls++; throw new Error('unexpected camera'); }; });

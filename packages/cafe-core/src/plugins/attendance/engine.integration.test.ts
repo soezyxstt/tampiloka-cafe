@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import sharp from 'sharp';
@@ -10,6 +10,8 @@ import { createAttendanceRuntime } from './runtime.ts';
 import { createAttendanceRoute } from './route-handler.ts';
 import { createS3EvidenceStore } from './storage/index.mjs';
 
+const migrations = ['0001_attendance.sql', '0002_evidence.sql', '0003_retention_schedule.sql', '0004_canceled.sql', '0005_evidence_sha256.sql'];
+
 // Only point this at a disposable local database. Each run owns and drops a unique schema.
 test('local PostgreSQL migrations, mounted route and concurrent attendance', { skip: !process.env.ATTENDANCE_TEST_DATABASE_URL && 'set ATTENDANCE_TEST_DATABASE_URL for local PostgreSQL' }, async t => {
  const admin = new Pool({ connectionString: process.env.ATTENDANCE_TEST_DATABASE_URL, max: 1 });
@@ -17,12 +19,12 @@ test('local PostgreSQL migrations, mounted route and concurrent attendance', { s
  await admin.query(`CREATE SCHEMA ${name}`);
  const pool = new Pool({ connectionString: process.env.ATTENDANCE_TEST_DATABASE_URL, max: 5, options: `-c search_path=${name}` });
  try {
-  const migrate = async () => {
+  const migrate = async (files = migrations) => {
    const c = await pool.connect();
    try {
     await c.query('BEGIN');
     await c.query('CREATE TABLE IF NOT EXISTS attendance_migrations (version text PRIMARY KEY)');
-    for (const file of ['0001_attendance.sql', '0002_evidence.sql', '0003_retention_schedule.sql', '0004_canceled.sql']) {
+    for (const file of files) {
      if (!(await c.query('SELECT 1 FROM attendance_migrations WHERE version=$1', [file])).rowCount) {
       await c.query(await readFile(new URL(`./migrations/${file}`, import.meta.url), 'utf8'));
       await c.query('INSERT INTO attendance_migrations VALUES ($1)', [file]);
@@ -31,14 +33,17 @@ test('local PostgreSQL migrations, mounted route and concurrent attendance', { s
     await c.query('COMMIT');
    } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
   };
-  await migrate();
+  await migrate(migrations.slice(0, -1));
   await pool.query("INSERT INTO attendance_locks VALUES ('preserved','o','s')");
+  await pool.query("INSERT INTO attendance_evidence (id, tenant_id, outlet_id, staff_id, created_at, expires_at, state) VALUES ('legacy','preserved','o','s',now(),now()+interval '1 hour','ready')");
   await migrate();
-  assert.equal((await pool.query('SELECT * FROM attendance_migrations')).rowCount, 4);
+  await migrate();
+  assert.equal((await pool.query('SELECT * FROM attendance_migrations')).rowCount, migrations.length);
   assert.equal((await pool.query("SELECT * FROM attendance_locks WHERE tenant_id='preserved'")).rowCount, 1);
+  assert.deepEqual((await pool.query("SELECT state, sha256 FROM attendance_evidence LEFT JOIN attendance_evidence_integrity ON evidence_id=id WHERE id='legacy'")).rows, [{ state: 'ready', sha256: null }]);
   const db = drizzle(pool, { schema });
   const objects = new Map<string, Buffer>();
-  const store = { async put(_s: unknown, bytes: Uint8Array, id: string) { objects.set(id, Buffer.from(bytes)); return { id, contentType: 'image/png' as const, size: bytes.length, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; }, async read(_s: unknown, ref: { id: string }) { return { bytes: objects.get(ref.id)!, contentType: 'image/png' as const }; }, async delete(_s: unknown, ref: { id: string }) { objects.delete(ref.id); } };
+  const store = { async put(_s: unknown, bytes: Uint8Array, id: string) { objects.set(id, Buffer.from(bytes)); return { id, contentType: 'image/png' as const, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; }, async read(_s: unknown, ref: { id: string }) { return { bytes: objects.get(ref.id)!, contentType: 'image/png' as const }; }, async delete(_s: unknown, ref: { id: string }) { objects.delete(ref.id); } };
   const runtime = createAttendanceRuntime({ database: db as never, databaseKind: 'postgresql', store, allowedOrigins: ['https://cafe.test'], principal: { authenticate: async r => r.headers.get('cookie') === 'session=fixture' ? { tenantId: 'tenant', staffId: 'staff', outletIds: ['outlet'], supervisorOutletIds: [] } : null }, policy: async (tenantId, outletId) => ({ tenantId, outletId, latitude: -6, longitude: 107, radiusMeters: 100, maxAccuracyMeters: 30, maxLocationAgeMs: 60000, timezone: 'Asia/Jakarta', businessCutoff: '04:00', requireFace: false, requireLiveness: false }) });
   const route = createAttendanceRoute(async () => runtime);
   const call = (query: string, body: BodyInit, origin = 'https://cafe.test', cookie = 'session=fixture') => route(new Request(`https://cafe.test/api/attendance${query}`, { method: 'POST', headers: { origin, cookie }, body }));
@@ -48,6 +53,9 @@ test('local PostgreSQL migrations, mounted route and concurrent attendance', { s
   assert.equal((await call('?resource=evidence&outletId=other', 'x')).status, 403);
   const upload = async () => { const response = await call('?resource=evidence&outletId=outlet', 'image'); assert.equal(response.status, 201); return (await response.json()).evidenceKey; };
   const first = await upload();
+  assert.deepEqual((await pool.query("SELECT state, sha256 FROM attendance_evidence JOIN attendance_evidence_integrity ON evidence_id=id WHERE id=$1", [first])).rows, [
+   { state: 'ready', sha256: createHash('sha256').update('image').digest('hex') },
+  ]);
   const payload = (key: string, kind: string, idem: string) => JSON.stringify({ action: 'record', outletId: 'outlet', kind, evidenceKey: key, idempotencyKey: idem, location: { latitude: -6, longitude: 107, accuracyMeters: 5.25, capturedAt: new Date().toISOString() } });
   const same = payload(first, 'IN', 'abcdefghijklmnop');
   const [a, b] = await Promise.all([call('', same), call('', same)]);

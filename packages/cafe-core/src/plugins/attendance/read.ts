@@ -1,12 +1,14 @@
 import { and, desc, eq, lt, or } from 'drizzle-orm';
 import type { db } from '../../db/index.ts';
 import type { AttendancePrincipal, OutletPolicy } from './contracts.ts';
+import type { EvidenceLinks } from './evidence-links.ts';
 import { attendanceCorrections, attendanceEvents, attendanceEvidence } from './schema.ts';
+import { attendanceEvidenceIntegrity } from './evidence-integrity-schema.ts';
 import { businessDate } from './service.ts';
 
 type Database = typeof db;
 const json = (body: object, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
-export async function readAttendance(request: Request, deps: { database: Database; principal: AttendancePrincipal; policy: OutletPolicy; biometricAvailable: boolean; member?: (tenant: string, outlet: string, staff: string) => Promise<boolean> }) {
+export async function readAttendance(request: Request, deps: { database: Database; principal: AttendancePrincipal; policy: OutletPolicy; biometricAvailable: boolean; member?: (tenant: string, outlet: string, staff: string) => Promise<boolean>; evidenceLinks?: EvidenceLinks; reviewerEvidenceOnly?: boolean }) {
   const { database, principal, policy } = deps;
   const q = new URL(request.url).searchParams, resource = q.get('resource'), outlet = q.get('outletId') || '';
   const supervisor = principal.supervisorOutletIds.includes(outlet), employee = principal.outletIds.includes(outlet);
@@ -18,8 +20,31 @@ export async function readAttendance(request: Request, deps: { database: Databas
   const scope = and(eq(attendanceEvents.tenantId, principal.tenantId), eq(attendanceEvents.outletId, outlet), staff ? eq(attendanceEvents.staffId, staff) : undefined);
   const render = async (event: typeof attendanceEvents.$inferSelect) => {
     const corrections = await database.select().from(attendanceCorrections).where(and(eq(attendanceCorrections.tenantId, principal.tenantId), eq(attendanceCorrections.outletId, outlet), eq(attendanceCorrections.eventId, event.id))).orderBy(desc(attendanceCorrections.sequence)).limit(51);
-    const [evidence] = await database.select().from(attendanceEvidence).where(and(eq(attendanceEvidence.id, event.evidenceKey), eq(attendanceEvidence.tenantId, principal.tenantId), eq(attendanceEvidence.outletId, outlet), eq(attendanceEvidence.claimedEventId, event.id)));
-    return { id: event.id, staffId: event.staffId, kind: event.kind, occurredAt: event.occurredAt.toISOString(), businessDate: event.businessDate, shiftId: event.shiftId, sequence: event.sequence, effectiveAt: (corrections[0]?.correctedAt || event.occurredAt).toISOString(), corrections: corrections.slice(0, 50).map(c => ({ id: c.id, supervisorId: c.supervisorId, reason: c.reason, correctedAt: c.correctedAt.toISOString(), recordedAt: c.recordedAt.toISOString(), sequence: c.sequence })), correctionsTruncated: corrections.length > 50, evidence: evidence?.state === 'ready' && evidence.expiresAt > new Date() ? { readUrl: `?${new URLSearchParams({ resource: 'evidence', outletId: outlet, id: evidence.id })}` } : null };
+    const [evidence] = !deps.reviewerEvidenceOnly || resource === 'review'
+      ? await database.select({
+        id: attendanceEvidence.id, state: attendanceEvidence.state, expiresAt: attendanceEvidence.expiresAt,
+      }).from(attendanceEvidence)
+        .innerJoin(attendanceEvidenceIntegrity, eq(attendanceEvidenceIntegrity.evidenceId, attendanceEvidence.id))
+        .where(and(eq(attendanceEvidence.id, event.evidenceKey), eq(attendanceEvidence.tenantId, principal.tenantId), eq(attendanceEvidence.outletId, outlet), eq(attendanceEvidence.claimedEventId, event.id)))
+      : [];
+    const readUrl = evidence?.state === 'ready' && evidence.expiresAt > new Date()
+      ? deps.evidenceLinks?.issue(principal, outlet, evidence.id)
+        ?? `?${new URLSearchParams({ resource: 'evidence', outletId: outlet, id: evidence.id })}`
+      : null;
+    return {
+      id: event.id, staffId: event.staffId, kind: event.kind,
+      occurredAt: event.occurredAt.toISOString(), businessDate: event.businessDate,
+      shiftId: event.shiftId, sequence: event.sequence,
+      effectiveAt: (corrections[0]?.correctedAt || event.occurredAt).toISOString(),
+      corrections: corrections.slice(0, 50).map(c => ({ id: c.id, supervisorId: c.supervisorId, reason: c.reason, correctedAt: c.correctedAt.toISOString(), recordedAt: c.recordedAt.toISOString(), sequence: c.sequence })),
+      correctionsTruncated: corrections.length > 50,
+      evidence: readUrl ? { readUrl } : null,
+      ...(resource === 'review' && { location: {
+        latitude: event.latitude,
+        longitude: event.longitude,
+        accuracyMeters: event.accuracyMeters,
+      } }),
+    };
   };
   if (resource === 'status') {
     const key = q.get('idempotencyKey');

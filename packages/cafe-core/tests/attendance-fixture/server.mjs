@@ -2,7 +2,8 @@
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createServer as viteServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import { PGlite } from '@electric-sql/pglite';
@@ -10,13 +11,14 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { sql } from 'drizzle-orm';
 import { pushSchema } from 'drizzle-kit/api';
 import * as schema from '../../src/plugins/attendance/schema.ts';
+import { attendanceEvidenceIntegrity } from '../../src/plugins/attendance/evidence-integrity-schema.ts';
 import { createAttendanceRuntime } from '../../src/plugins/attendance/runtime.ts';
 import { createAttendanceRoute } from '../../src/plugins/attendance/route-handler.ts';
 import { createLocalEvidenceStore } from '../../src/plugins/attendance/storage/index.mjs';
 const root = process.cwd();
-const directory = await mkdtemp('/data/workspace/attendance-test-');
+const directory = await mkdtemp(join(tmpdir(), 'attendance-test-'));
 const client = new PGlite(); const database = drizzle(client, { schema });
-await (await pushSchema(schema, drizzle(client))).apply();
+await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(client))).apply();
 const secret = 'local-test-only-key';
 const sign = role => createHmac('sha256', secret).update(role).digest('hex');
 const origin = 'http://127.0.0.1:4189';
@@ -37,6 +39,6 @@ const server = createServer(async (req, res) => {
  if (req.url.startsWith('/api/attendance')) { try { const chunks = []; for await (const chunk of req) chunks.push(chunk); const request = new Request(origin + req.url, { method: req.method, headers: req.headers, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) }); if (req.headers.cookie?.includes('fixture=delayed.') && req.method === 'POST' && !req.url.includes('resource=') && JSON.parse(Buffer.concat(chunks).toString()).action === 'record') { delayedRequest = request; res.writeHead(408).end(); return; } const response = await handler(request); if (dropRecordResponse && req.headers.cookie?.includes('fixture=lost.') && req.method === 'POST' && !req.url.includes('resource=') && response.ok) { dropRecordResponse = false; res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'UNCERTAIN' })); return; } res.writeHead(response.status, Object.fromEntries(response.headers)); res.end(Buffer.from(await response.arrayBuffer())); } catch { res.writeHead(500).end(); } return; }
  vite.middlewares(req, res);
 });
-server.listen(4189, '127.0.0.1', () => console.log(`fixture ready ${['staff','supervisor'].map(role => `${role}=${role}.${sign(role)}`).join(' ')}`));
+server.listen(4189, '127.0.0.1', () => console.log('fixture ready'));
 async function close() { server.close(); await vite.close(); await client.close(); await rm(directory, { recursive: true, force: true }); }
 process.on('SIGTERM', () => void close().then(() => process.exit()));

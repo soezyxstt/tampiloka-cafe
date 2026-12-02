@@ -1,7 +1,12 @@
 import { chromium } from 'playwright';
 import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
-const browser = await chromium.launch({ headless: true, executablePath: '/usr/bin/chromium', args: ['--no-sandbox', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+const browser = await chromium.launch({
+ headless: true,
+ executablePath: process.env.ATTENDANCE_TEST_CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
+ chromiumSandbox: Boolean(process.env.ATTENDANCE_TEST_CHROMIUM_EXECUTABLE),
+ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+});
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, geolocation: { latitude: -6, longitude: 107, accuracy: 5 }, permissions: ['geolocation', 'camera'], reducedMotion: 'reduce' });
 await context.addInitScript(() => {
  const tracks = []; const created = []; const revoked = [];
