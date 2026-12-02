@@ -145,7 +145,7 @@ export async function verifyStaffIdentityRequest(
   try {
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.identityBaseUrl,
-      audience: config.audience,
+      audience: config.audience ?? config.identityBaseUrl,
       typ: options.requiredAccessTokenScope ? 'at+jwt' : undefined,
     });
     if (options.requiredAccessTokenScope &&
