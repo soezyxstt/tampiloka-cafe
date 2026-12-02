@@ -15,6 +15,14 @@ export interface TampilokaIdentityConfig {
   fetchImpl?: typeof fetch;
 }
 
+interface CoreAccessResponse {
+  active?: boolean;
+  role?: CafeStaffRole | null;
+  permissions?: string[];
+  entitlements?: unknown;
+  geofence?: unknown;
+}
+
 export type StaffAuthResult =
   | {
       ok: true;
@@ -22,6 +30,7 @@ export type StaffAuthResult =
       userId: string;
       role: CafeStaffRole;
       permissions: string[];
+      attendance?: { entitlements: unknown; geofence: unknown };
     }
   | {
       ok: false;
@@ -56,6 +65,27 @@ export function isExplicitDemoAuthBypassAllowed(env: NodeJS.ProcessEnv = process
   return env.CAFE_EXPLICIT_DEMO_AUTH_BYPASS === '1';
 }
 
+export async function introspectStaffAccess(
+  config: TampilokaIdentityConfig,
+  scope: {
+    userId: string;
+    outletId: string | null;
+    serviceInstanceId: string | null;
+    allowedRoles: readonly CafeStaffRole[];
+    requiredPermission?: string;
+  },
+): Promise<CoreAccessResponse | null> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (config.introspectionApiKey) headers['x-tampiloka-introspect-key'] = config.introspectionApiKey;
+  const response = await (config.fetchImpl ?? fetch)(`${config.identityBaseUrl}/v1/access/introspect`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...scope, organizationId: config.organizationId }),
+    redirect: 'error',
+  });
+  return response.ok ? await response.json() as CoreAccessResponse : null;
+}
+
 export async function verifyStaffIdentityRequest(
   headers: Headers,
   options: {
@@ -63,6 +93,7 @@ export async function verifyStaffIdentityRequest(
     serviceInstanceId?: string | null;
     allowedRoles?: CafeStaffRole[];
     requiredPermission?: string;
+    requiredAccessTokenScope?: string;
     config?: TampilokaIdentityConfig | null;
     explicitDemoBypass?: boolean;
   } = {}
@@ -115,7 +146,12 @@ export async function verifyStaffIdentityRequest(
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.identityBaseUrl,
       audience: config.audience,
+      typ: options.requiredAccessTokenScope ? 'at+jwt' : undefined,
     });
+    if (options.requiredAccessTokenScope &&
+        (typeof payload.scope !== 'string' || !payload.scope.split(' ').includes(options.requiredAccessTokenScope))) {
+      throw new Error('Missing access-token scope');
+    }
     if (typeof payload.sub !== 'string' || !payload.sub) {
       throw new Error('Missing sub claim');
     }
@@ -127,14 +163,6 @@ export async function verifyStaffIdentityRequest(
       code: 'AUTH_TOKEN_INVALID',
       message: 'Token autentikasi tidak valid atau telah kedaluwarsa.',
     };
-  }
-
-  const fetchFn = config.fetchImpl ?? fetch;
-  const introspectHeaders: Record<string, string> = {
-    'content-type': 'application/json',
-  };
-  if (config.introspectionApiKey) {
-    introspectHeaders['x-tampiloka-introspect-key'] = config.introspectionApiKey;
   }
 
   // Server-side binding: never authorize one outlet/service while executing transactions against another
@@ -162,20 +190,15 @@ export async function verifyStaffIdentityRequest(
   const resolvedOutletId = config.coreOutletId ?? options.outletId ?? null;
   const resolvedServiceInstanceId = config.serviceInstanceId ?? options.serviceInstanceId ?? null;
 
-  const res = await fetchFn(`${config.identityBaseUrl}/v1/access/introspect`, {
-    method: 'POST',
-    headers: introspectHeaders,
-    body: JSON.stringify({
-      userId,
-      organizationId: config.organizationId,
-      outletId: resolvedOutletId,
-      serviceInstanceId: resolvedServiceInstanceId,
-      allowedRoles: options.allowedRoles ?? ['owner', 'admin', 'manager', 'cashier', 'kitchen', 'staff'],
-      requiredPermission: options.requiredPermission,
-    }),
+  const body = await introspectStaffAccess(config, {
+    userId,
+    outletId: resolvedOutletId,
+    serviceInstanceId: resolvedServiceInstanceId,
+    allowedRoles: options.allowedRoles ?? ['owner', 'admin', 'manager', 'cashier', 'kitchen', 'staff'],
+    requiredPermission: options.requiredPermission,
   });
 
-  if (!res.ok) {
+  if (!body) {
     return {
       ok: false,
       status: 403,
@@ -184,14 +207,7 @@ export async function verifyStaffIdentityRequest(
     };
   }
 
-  const body = (await res.json()) as {
-    active?: boolean;
-    role?: CafeStaffRole | null;
-    permissions?: string[];
-    reason?: string;
-  };
-
-  if (!body.active || !body.role) {
+  if (body.active !== true || !body.role) {
     return {
       ok: false,
       status: 403,
@@ -206,5 +222,8 @@ export async function verifyStaffIdentityRequest(
     userId,
     role: body.role,
     permissions: Array.isArray(body.permissions) ? body.permissions : [],
+    ...(options.requiredAccessTokenScope && {
+      attendance: { entitlements: body.entitlements, geofence: body.geofence },
+    }),
   };
 }

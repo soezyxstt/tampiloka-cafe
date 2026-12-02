@@ -119,9 +119,9 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
       .sign(privateKey);
 
     let revoked = false;
-    let lastIntrospectPayload: Record<string, unknown> | null = null;
+    const introspectPayloads: Record<string, unknown>[] = [];
     const mockFetch: typeof fetch = async (_url, init) => {
-      lastIntrospectPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      introspectPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
       return new Response(
         JSON.stringify(
           revoked
@@ -147,8 +147,8 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
       config,
     });
     assert.equal(allowed.ok, true);
-    assert.equal(lastIntrospectPayload?.outletId, 'out_garut');
-    assert.equal(lastIntrospectPayload?.serviceInstanceId, 'svc_gp_cafe');
+    assert.equal(introspectPayloads.at(-1)?.outletId, 'out_garut');
+    assert.equal(introspectPayloads.at(-1)?.serviceInstanceId, 'svc_gp_cafe');
 
     revoked = true;
     const denied = await verifyStaffIdentityRequest(headers, {

@@ -1,6 +1,8 @@
 # Attendance UI API contract
 
-The mounted `/api/attendance` route is disabled until a server runtime supplies production authentication, trusted outlet policy, private evidence storage and allowed origins. Demo PINs are not authentication. All responses are `Cache-Control: no-store`; mutating requests require an allowed Origin and reject cross-site fetches. Times are ISO UTC; business dates use the trusted outlet timezone and cutoff.
+The mounted `/api/attendance` route is disabled until a server runtime supplies production authentication, trusted outlet policy, private evidence storage and allowed origins. Mutating requests require an exact allowed origin. The Cafe Identity integration supports cross-site `OPTIONS` and Bearer requests from those origins. Times are ISO UTC. Business dates use the trusted outlet timezone and cutoff.
+
+For Cafe Identity, `X-Tampiloka-Outlet-Id` and `X-Tampiloka-Service-Id`, when supplied, must match the IDs bound to the deployment. The capabilities response returns that Core outlet ID. Cross-site clients send the Bearer token without cookies.
 
 Authenticated GET requests use `outletId` and `resource` query parameters:
 
@@ -8,7 +10,7 @@ Authenticated GET requests use `outletId` and `resource` query parameters:
 - `history`: own events only; accepts `limit` (1–50, default 20) and opaque `cursor`.
 - `review`: supervisor only, scoped to the authorized outlet; accepts the same pagination and optional `staffId`. A staff filter requires a trusted host membership adapter and is denied if membership cannot be established.
 
-Lists return `{ events, nextCursor }` ordered by original occurrence time descending, then event ID descending. Each event includes immutable original time, business date, shift and ID; `effectiveAt` reflects the latest correction, while `corrections` contains correction IDs, timestamps, reason and supervisor. Evidence is either null or an authenticated relative read reference, never a storage key or permanent URL. Evidence may expire between listing and reading. Pagination is a live view, not a snapshot.
+Lists return `{ events, nextCursor }` ordered by original occurrence time descending, then event ID descending. Each event includes immutable original time, business date, shift and ID. `effectiveAt` reflects the latest correction. Evidence is either null or an authenticated relative `readUrl`. For Cafe with Tampiloka Identity, keep its query parameters intact and fetch with the same Bearer identity, then render the fetched blob. These links expire after 60 seconds and storage objects may expire sooner. Refresh the report for a fresh link. Pagination reflects current records.
 
 Existing POST `record` and `correct` commands remain unchanged. Invalid pagination is `INVALID_REQUEST` (400); unauthorized outlet or review/filter is `FORBIDDEN` (403); unauthenticated is 401; unavailable or unconfigured runtime is 503. Other command errors retain their existing codes. Compose tests with PGlite/PostgreSQL, a trusted principal/policy adapter, private test store and explicit allowed origins; never enable public Pages by default.
 

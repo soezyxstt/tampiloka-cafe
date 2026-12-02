@@ -4,4 +4,4 @@ import { createAttendanceRoute } from '../../src/plugins/attendance/route-handle
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const handle = createAttendanceRoute(getAttendanceRuntime);
-export { handle as GET, handle as POST, handle as DELETE };
+export { handle as GET, handle as POST, handle as DELETE, handle as OPTIONS };
