@@ -204,6 +204,10 @@ export function CafeWorkspace({
     await runAction(async () => {
       const mode = selectedTableId === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
       if (!pendingOrder.current) {
+        const name = customerName.trim() || 'Tamu Kasir';
+        if (name.length < 2 || name.length > 60) {
+          throw new Error('Nama pelanggan harus terdiri dari 2–60 karakter atau dikosongkan.');
+        }
         const principalId = `pos_${crypto.randomUUID()}`;
         const tableId = mode === 'DINE_IN' ? selectedTableId : undefined;
         const quote = await client.createQuote({
@@ -216,7 +220,7 @@ export function CafeWorkspace({
         if (!quote.result.quoteId) throw new Error('Harga pesanan belum dapat dikonfirmasi.');
         pendingOrder.current = {
           quoteId: quote.result.quoteId, principalId, mode, tableId,
-          customerName: customerName.trim() || 'Tamu Kasir',
+          customerName: name,
           presenceVerified: true, idempotencyKey: crypto.randomUUID(),
         };
       }
