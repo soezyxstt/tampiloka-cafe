@@ -2,6 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateConfig } from '../packages/cafe-core/src/config/catalog.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const starterDir = join(rootDir, 'apps', 'starter');
@@ -10,6 +11,7 @@ function usage() {
   console.log(`Usage:
   pnpm new-cafe --slug <slug> [--name "<Brand Name>"] [--short-name <AB>] [--theme <theme>] [--color <#HEX>]
   pnpm new-cafe <slug> [Brand Name]
+  pnpm new-cafe --slug <slug> --config <path-to-config/cafe.json>
 
 Example:
   pnpm new-cafe --slug kopi-senja --name "Kopi Senja" --short-name KS --theme rounded --color "#8C3B24"`);
@@ -95,7 +97,17 @@ function main() {
   const theme = opts.theme?.trim();
   const color = opts.color?.trim();
 
-  mkdirSync(targetDir, { recursive: true });
+  let imported;
+  if (opts.config) {
+    if (opts.name || opts['short-name'] || opts.shortName || opts.theme || opts.color) {
+      throw new Error('--config already provides brand metadata. Remove individual metadata options.');
+    }
+    imported = validateConfig(JSON.parse(readFileSync(resolve(opts.config), 'utf8')));
+    if (imported.venue.tenantSlug !== slug) throw new Error('--slug must match the imported tenant slug.');
+  }
+
+  mkdirSync(targetDir);
+
   cpSync(starterDir, targetDir, {
     recursive: true,
     filter: (src) => {
@@ -115,20 +127,22 @@ function main() {
 
   const configPath = join(targetDir, 'config', 'cafe.json');
   if (existsSync(configPath)) {
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
-    config.brand = {
-      ...config.brand,
-      name,
-      shortName,
-      ...(color ? { primaryColor: color } : {}),
-    };
-    if (theme) config.theme = theme;
-    config.venue = {
-      ...config.venue,
-      tenantSlug: slug,
-      outletSlug: slug,
-      name,
-    };
+    const config = imported ?? JSON.parse(readFileSync(configPath, 'utf8'));
+    if (!imported) {
+      config.brand = {
+        ...config.brand,
+        name,
+        shortName,
+        ...(color ? { primaryColor: color } : {}),
+      };
+      if (theme) config.theme = theme;
+      config.venue = {
+        ...config.venue,
+        tenantSlug: slug,
+        outletSlug: slug,
+        name,
+      };
+    }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   }
 
