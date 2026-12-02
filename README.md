@@ -112,7 +112,7 @@ Gunakan build Node.js milik app klien (`pnpm --filter @tampiloka/cafe-<slug> bui
 dan `pnpm --filter @tampiloka/cafe-<slug> exec next start`) di origin HTTPS staging.
 Deploy CLI dapat memeriksa backend melalui `GET /api/v1/deployment`. Endpoint ini
 memeriksa mode runtime, konfigurasi Identity, koneksi PostgreSQL/Turso, serta
-tenant dan outlet yang telah dimigrasi. Gunakan database staging tersendiri dan
+ID tenant dan outlet yang dipakai transaksi, serta fingerprint konfigurasi klien yang telah dibangun. Gunakan database staging tersendiri dan
 auth-scope Audience Identity. Token profil landing tidak dapat mengakses POS.
 
 Konfigurasikan `CAFE_RUNTIME_MODE=production`, `CAFE_DEMO_DB=0`,

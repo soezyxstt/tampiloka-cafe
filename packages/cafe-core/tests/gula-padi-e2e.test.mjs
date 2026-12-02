@@ -130,8 +130,8 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
-        (specifier === './index' || specifier === './index.ts' || specifier === '../db/index') &&
-        context.parentURL?.includes('/packages/cafe-core/src/')
+        (specifier === './index' || specifier === './index.ts' || specifier === '../db/index' || specifier === '../../src/db/index.ts') &&
+        (context.parentURL?.includes('/packages/cafe-core/src/') || context.parentURL?.endsWith('/routes/api/deployment.ts'))
       ) {
         return { url: 'data:text/javascript,export const db = globalThis.__cafeE2eSqliteDb; export const usingDemoDatabase = false;', shortCircuit: true };
       }
@@ -209,6 +209,26 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     process.env.TAMPILOKA_OUTLET_ID = garut.id;
     process.env.TAMPILOKA_SERVICE_INSTANCE_ID = cafeSvc.id;
     process.env.TAMPILOKA_INTROSPECTION_API_KEY = introspectKey;
+
+    // Readiness checks the exact database rows used by transactions. The test's
+    // SQLite hook supplies the database driver while the readiness route validates
+    // the same staging variables as a configured PostgreSQL deployment.
+    process.env.TAMPILOKA_PROJECT_ID = 'project_e2e';
+    process.env.DATABASE_URL = 'postgresql://database.example.test/cafe';
+    const { GET: deploymentReadiness } = await import('../routes/api/deployment.ts');
+    const readiness = await deploymentReadiness();
+    assert.equal(readiness.status, 200);
+    assert.deepEqual(await readiness.json().then(({ databaseOutletId, databaseTenantId }) => ({ databaseOutletId, databaseTenantId })), {
+      databaseOutletId: outletRow.id, databaseTenantId: outletRow.tenant_id,
+    });
+    sql.exec('BEGIN; PRAGMA defer_foreign_keys=ON');
+    try {
+      sql.prepare('UPDATE outlets SET id = ? WHERE id = ?').run('outlet_wrong_primary_key', outletRow.id);
+      assert.equal((await deploymentReadiness()).status, 503);
+    } finally {
+      sql.exec('ROLLBACK');
+    }
+    process.env.DATABASE_URL = `file:${cafeDbPath}`;
 
     const { handleSnapshotGet, handleSnapshotPost } = await import('../src/http/snapshot-handler.ts');
     cafeHttp = await startCafeHttpServer(handleSnapshotGet, handleSnapshotPost);

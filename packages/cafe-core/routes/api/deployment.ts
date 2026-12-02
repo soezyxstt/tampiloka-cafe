@@ -1,10 +1,18 @@
-import { cafeConfig } from '../../src/config/cafe';
-import { getIdentityConfigFromEnv } from '../../src/auth/tampiloka-identity';
+import { createHash } from 'node:crypto';
+import rawConfig from '../../config/cafe.json' with { type: 'json' };
+import { cafeConfig } from '../../src/config/cafe.ts';
+import { getIdentityConfigFromEnv } from '../../src/auth/tampiloka-identity.ts';
 import { and, eq } from 'drizzle-orm';
-import { db } from '../../src/db/index';
-import { outlets, tenants } from '../../src/db/schema';
+import { db } from '../../src/db/index.ts';
+import { outlets, tenants } from '../../src/db/schema.ts';
+import { DEFAULT_OUTLET_ID, DEFAULT_TENANT_ID } from '../../src/db/seed.ts';
 
 const headers = { 'cache-control': 'no-store' };
+const canonicalConfig = JSON.stringify(rawConfig, (_key, value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+});
+const configDigest = createHash('sha256').update(canonicalConfig).digest('hex');
 
 export async function GET() {
   const unavailable = () => Response.json({ ready: false }, { status: 503, headers });
@@ -23,9 +31,11 @@ export async function GET() {
   ) return unavailable();
 
   try {
-    const [outlet] = await db.select({ slug: outlets.slug }).from(outlets)
+    const [outlet] = await db.select({ id: outlets.id, slug: outlets.slug, tenantId: outlets.tenantId }).from(outlets)
       .innerJoin(tenants, eq(outlets.tenantId, tenants.id))
       .where(and(
+        eq(tenants.id, DEFAULT_TENANT_ID),
+        eq(outlets.id, DEFAULT_OUTLET_ID),
         eq(tenants.slug, cafeConfig.venue.tenantSlug),
         eq(outlets.slug, cafeConfig.venue.outletSlug),
         eq(tenants.status, 'ACTIVE'),
@@ -36,6 +46,9 @@ export async function GET() {
       projectId,
       tenantSlug: cafeConfig.venue.tenantSlug,
       outletSlug: outlet.slug,
+      databaseOutletId: outlet.id,
+      databaseTenantId: outlet.tenantId,
+      configDigest,
       issuer: identity.identityBaseUrl,
       organizationId: identity.organizationId,
       serviceId: identity.serviceInstanceId,
