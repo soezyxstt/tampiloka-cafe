@@ -10,6 +10,8 @@ import { createAttendanceRuntime } from './runtime.ts';
 import { createAttendanceRoute } from './route-handler.ts';
 import { createS3EvidenceStore } from './storage/index.mjs';
 
+const migrations = ['0001_attendance.sql', '0002_evidence.sql', '0003_retention_schedule.sql', '0004_canceled.sql', '0005_evidence_sha256.sql'];
+
 // Only point this at a disposable local database. Each run owns and drops a unique schema.
 test('local PostgreSQL migrations, mounted route and concurrent attendance', { skip: !process.env.ATTENDANCE_TEST_DATABASE_URL && 'set ATTENDANCE_TEST_DATABASE_URL for local PostgreSQL' }, async t => {
  const admin = new Pool({ connectionString: process.env.ATTENDANCE_TEST_DATABASE_URL, max: 1 });
@@ -22,7 +24,7 @@ test('local PostgreSQL migrations, mounted route and concurrent attendance', { s
    try {
     await c.query('BEGIN');
     await c.query('CREATE TABLE IF NOT EXISTS attendance_migrations (version text PRIMARY KEY)');
-    for (const file of ['0001_attendance.sql', '0002_evidence.sql', '0003_retention_schedule.sql', '0004_canceled.sql', '0005_evidence_sha256.sql']) {
+    for (const file of migrations) {
      if (!(await c.query('SELECT 1 FROM attendance_migrations WHERE version=$1', [file])).rowCount) {
       await c.query(await readFile(new URL(`./migrations/${file}`, import.meta.url), 'utf8'));
       await c.query('INSERT INTO attendance_migrations VALUES ($1)', [file]);
@@ -34,7 +36,7 @@ test('local PostgreSQL migrations, mounted route and concurrent attendance', { s
   await migrate();
   await pool.query("INSERT INTO attendance_locks VALUES ('preserved','o','s')");
   await migrate();
-  assert.equal((await pool.query('SELECT * FROM attendance_migrations')).rowCount, 4);
+  assert.equal((await pool.query('SELECT * FROM attendance_migrations')).rowCount, migrations.length);
   assert.equal((await pool.query("SELECT * FROM attendance_locks WHERE tenant_id='preserved'")).rowCount, 1);
   const db = drizzle(pool, { schema });
   const objects = new Map<string, Buffer>();
