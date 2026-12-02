@@ -56,6 +56,7 @@ export interface CafeOrderUnit {
   itemName: string;
   variantName?: string;
   fulfillmentStatus: string;
+  orderMode?: OrderMode;
   grossIdr: number;
 }
 
@@ -104,6 +105,10 @@ export interface CafeSnapshotData {
  * Shared typed Cafe API client aligned 1-to-1 with `packages/cafe-core/src/contracts/snapshot-api.ts`
  * and `packages/cafe-core/src/db/service.ts`.
  */
+function readOrderMode(value: unknown): OrderMode | undefined {
+  if (value === 'TAKEAWAY' || value === 'DINE_IN') return value;
+}
+
 export function createCafeApiClient(options: CafeApiClientOptions) {
   const fetchFn = options.fetchImpl ?? fetch;
   const endpoint = new URL('/api/v1/snapshot', options.apiBaseUrl);
@@ -138,6 +143,8 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
     const outlet = data.outlet as { name?: string } | undefined;
     const rawItems = (data.catalog ?? data.menuItems ?? []) as Array<Record<string, unknown>>;
     const rawTables = (data.tables ?? []) as Array<Record<string, unknown>>;
+    const rawOrders = (data.orders ?? []) as Array<Record<string, unknown>>;
+    const orderModes = new Map(rawOrders.map(order => [order.id, order.mode]));
     const rawUnits = (data.orderUnits ?? []) as Array<Record<string, unknown>>;
     const rawServiceRequests = (data.serviceRequests ?? []) as Array<Record<string, unknown>>;
     const rawRequests = (data.orderRequests ?? []) as Array<Record<string, unknown>>;
@@ -187,6 +194,7 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
         orderId: String(u.orderId ?? ''),
         itemName: String(u.itemNameSnapshot ?? u.itemName ?? 'Item'),
         variantName: typeof u.variantNameSnapshot === 'string' ? u.variantNameSnapshot : undefined,
+        orderMode: readOrderMode(orderModes.get(u.orderId)),
         fulfillmentStatus: String(u.fulfillmentStatus ?? 'QUEUED'),
         grossIdr: Number(u.grossIdr ?? 0),
       })),

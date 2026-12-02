@@ -135,3 +135,9 @@ setelah penerimaan pesanan terkonfirmasi oleh database. Kesalahan koneksi
 publisher dicatat tanpa token atau data pelanggan. Penerimaan pesanan tetap
 berlaku jika publish gagal. Percobaan ulang penerimaan memakai ID pesanan
 yang sama dan Core mendeduplikasi event tersebut.
+
+Untuk menguji aksi dapur melalui UI terhadap backend HTTP dan SQLite lokal,
+jalankan `pnpm build:workspace-ui` lalu
+`CAFE_E2E_BROWSER=/path/to/chrome pnpm test:gula-padi`. Jika
+`CAFE_E2E_SCREENSHOTS` menunjuk ke direktori yang sudah dibuat, tes menyimpan
+tangkapan tindakan `Diambil` dan `Diantar` sebelum mengirim perubahan.
