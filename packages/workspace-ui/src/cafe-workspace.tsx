@@ -33,6 +33,11 @@ export interface CafeWorkspaceProps {
   onActionConfirmed?: () => void;
 }
 
+const roleNames: Record<string, string> = {
+  owner: 'Pemilik', admin: 'Admin', manager: 'Manajer', cashier: 'Kasir',
+  kitchen: 'Dapur', staff: 'Staf', viewer: 'Pembaca',
+};
+
 function formatIdr(amount: number): string {
   return new Intl.NumberFormat('id-ID', {
     style: 'currency',
@@ -297,6 +302,11 @@ export function CafeWorkspace({
       <style>{`
         [data-tampiloka-module="cafe-workspace"] .cafe-order-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; }
         [data-tampiloka-module="cafe-workspace"] button { min-height: 40px; }
+        [data-tampiloka-module="cafe-workspace"] .cafe-secondary-action {
+          flex-shrink: 0; border: 1px solid #d4d4d8; border-radius: 10px; background: #fff;
+          padding: 8px 12px; font-size: 13px; font-weight: 600;
+        }
+        [data-tampiloka-module="cafe-workspace"] .cafe-secondary-action:disabled { opacity: .5; }
         @media (max-width: 700px) {
           [data-tampiloka-module="cafe-workspace"] .cafe-order-layout { grid-template-columns: minmax(0, 1fr); }
         }
@@ -333,7 +343,7 @@ export function CafeWorkspace({
               color: '#ffffff',
             }}
           >
-            {roleLabel}
+            {roleNames[roleLabel] ?? roleLabel}
           </span>
         </div>
       </header>
@@ -374,7 +384,7 @@ export function CafeWorkspace({
             const acknowledge = request.state === 'OPEN';
             return <div key={request.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
               <span>{request.tableLabel} · {label}</span>
-              <button type="button" disabled={busy} onClick={() => void runAction(async () => {
+              <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
                 await client.sendStaffCommand('SERVICE_REQUEST_ACTION', {
                   requestId: request.id, action: acknowledge ? 'ACKNOWLEDGE' : 'RESOLVE',
                 });
@@ -389,7 +399,7 @@ export function CafeWorkspace({
           {orderRequests.map(order => (
             <div key={order.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>{order.customerName} · {order.tableLabel}</span>
-              <button type="button" disabled={busy} onClick={() => void runAction(async () => {
+              <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
                 await client.acceptOrderRequest({ orderRequestId: order.id });
               })}>Terima pesanan</button>
             </div>
@@ -402,7 +412,7 @@ export function CafeWorkspace({
           {menuItems.map(item => (
             <li key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>{item.name} · {formatIdr(item.priceIdr)} · {item.available ? 'Tersedia' : 'Tidak tersedia'}</span>
-              {canManageMenu && <button type="button" disabled={busy} onClick={() => void runAction(async () => {
+              {canManageMenu && <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
                 await client.sendStaffCommand('MENU_STOCK_ACTION', {
                   action: 'TOGGLE_SOLD_OUT', menuItemId: item.id, manualSoldOut: !item.manualSoldOut,
                 });
@@ -466,7 +476,7 @@ export function CafeWorkspace({
                 </option>
               ))}
             </select>
-            {scanTableCode && <button type="button" disabled={editingLocked} onClick={() => void selectScannedTable()}>Pindai QR meja</button>}
+            {scanTableCode && <button type="button" disabled={editingLocked} className="cafe-secondary-action" onClick={() => void selectScannedTable()}>Pindai QR meja</button>}
             <input
               type="text"
               aria-label="Nama pelanggan"
