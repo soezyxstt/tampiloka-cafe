@@ -16,7 +16,7 @@ function extractCookie(res) {
   return raw.split(/,(?=\s*[^;=]+=[^;]+)/).map((p) => p.split(';')[0].trim()).join('; ');
 }
 
-function startCafeHttpServer(handleGet, handlePost) {
+function startCafeHttpServer(routes) {
   return new Promise((resolveServer) => {
     const server = http.createServer(async (req, res) => {
       try {
@@ -34,7 +34,8 @@ function startCafeHttpServer(handleGet, handlePost) {
           headers,
           body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
         });
-        const webRes = req.method === 'GET' ? await handleGet(webReq) : await handlePost(webReq);
+        const route = new URL(url).pathname === '/api/v1/snapshot' ? routes[req.method] : undefined;
+        const webRes = route ? await route(webReq) : new Response(null, { status: 404 });
         res.statusCode = webRes.status;
         webRes.headers.forEach((value, key) => res.setHeader(key, value));
         const resBuf = Buffer.from(await webRes.arrayBuffer());
@@ -230,8 +231,22 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     }
     process.env.DATABASE_URL = `file:${cafeDbPath}`;
 
-    const { handleSnapshotGet, handleSnapshotPost } = await import('../src/http/snapshot-handler.ts');
-    cafeHttp = await startCafeHttpServer(handleSnapshotGet, handleSnapshotPost);
+    process.env.CAFE_WORKSPACE_ORIGINS = 'https://app.tampiloka.site';
+    cafeHttp = await startCafeHttpServer(await import('../routes/api/snapshot.ts'));
+
+    const preflight = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot`, {
+      method: 'OPTIONS', headers: {
+        Origin: 'https://app.tampiloka.site', 'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,x-tampiloka-outlet-id,x-tampiloka-service-id',
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://app.tampiloka.site');
+    const foreignPreflight = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot`, {
+      method: 'OPTIONS', headers: { Origin: 'https://untrusted.example' },
+    });
+    assert.equal(foreignPreflight.status, 403);
+    assert.equal(foreignPreflight.headers.get('access-control-allow-origin'), null);
 
     // STEP 2: Invite & authenticate cashier (Budi) and kitchen (Siti)
     const invBudi = await (await fetch(`${idBaseUrl}/v1/organizations/${org.id}/invitations`, {
@@ -286,7 +301,7 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     assert.equal(stockBefore, 20);
 
     // Invalid payload check (missing principalId/mode) -> HTTP 400
-    const badRes = await fetch(`${cafeHttp.baseUrl}/api/snapshot`, {
+    const badRes = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${budiJwt}` },
       body: JSON.stringify({ surface: 'staff', command: 'CREATE_QUOTE', payload: { items: [] } }),
@@ -376,12 +391,12 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     assert.equal(stockAfter, 18, 'Stock pool must decrement by consumption_units (2)');
 
     // STEP 12: Cross-outlet and cross-service denial (HTTP 403)
-    const wrongOutletRes = await fetch(`${cafeHttp.baseUrl}/api/snapshot?surface=staff`, {
+    const wrongOutletRes = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot?surface=staff`, {
       headers: { authorization: `Bearer ${budiJwt}`, 'x-tampiloka-outlet-id': 'out_other' },
     });
     assert.equal(wrongOutletRes.status, 403);
 
-    const wrongSvcRes = await fetch(`${cafeHttp.baseUrl}/api/snapshot?surface=staff`, {
+    const wrongSvcRes = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot?surface=staff`, {
       headers: { authorization: `Bearer ${budiJwt}`, 'x-tampiloka-service-id': 'svc_other' },
     });
     assert.equal(wrongSvcRes.status, 403);
@@ -393,7 +408,7 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     });
     assert.equal(revokeRes.status, 200);
 
-    const afterRevokeRes = await fetch(`${cafeHttp.baseUrl}/api/snapshot?surface=staff`, {
+    const afterRevokeRes = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot?surface=staff`, {
       headers: { authorization: `Bearer ${budiJwt}` },
     });
     assert.equal(afterRevokeRes.status, 403);

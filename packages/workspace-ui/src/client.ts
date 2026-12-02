@@ -5,6 +5,8 @@ export type CafeApiCommand =
   | 'REJECT_ORDER_REQUEST'
   | 'TRANSITION_UNITS'
   | 'RECORD_PAYMENT'
+  | 'MENU_STOCK_ACTION'
+  | 'SERVICE_REQUEST_ACTION'
   | 'TABLE_OR_VISIT_ACTION';
 
 export type OrderMode = 'DINE_IN' | 'TAKEAWAY';
@@ -36,6 +38,7 @@ export interface CafeMenuItem {
   defaultModifierOptionIds: string[];
   variants: CafeMenuVariant[];
   available: boolean;
+  manualSoldOut: boolean;
 }
 
 export interface CafeTable {
@@ -43,6 +46,7 @@ export interface CafeTable {
   code: string;
   area?: string;
   seats?: number;
+  qrToken?: string;
   status: string;
 }
 
@@ -70,11 +74,27 @@ export interface CafeStockPool {
   quantityRemaining: number;
 }
 
+export interface CafeOrderRequest {
+  id: string;
+  customerName: string;
+  tableLabel: string;
+  state: string;
+}
+
+export interface CafeServiceRequest {
+  id: string;
+  tableLabel: string;
+  type: string;
+  state: string;
+}
+
 export interface CafeSnapshotData {
   outletName: string;
   menuItems: CafeMenuItem[];
   tables: CafeTable[];
   orderUnits: CafeOrderUnit[];
+  orderRequests: CafeOrderRequest[];
+  serviceRequests: CafeServiceRequest[];
   bills: CafeBillSummary[];
   stockPools: CafeStockPool[];
   raw: Record<string, unknown>;
@@ -86,13 +106,14 @@ export interface CafeSnapshotData {
  */
 export function createCafeApiClient(options: CafeApiClientOptions) {
   const fetchFn = options.fetchImpl ?? fetch;
-  const baseUrl = options.apiBaseUrl.replace(/\/$/, '');
+  const endpoint = new URL('/api/v1/snapshot', options.apiBaseUrl);
 
   async function buildHeaders(): Promise<Record<string, string>> {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
     };
     const token = options.getAccessToken ? await options.getAccessToken() : null;
+    if (options.getAccessToken && !token) throw new Error('Sesi berakhir. Masuk kembali untuk membuka ruang kerja.');
     if (token) headers.authorization = `Bearer ${token}`;
     if (options.coreOutletId) headers['x-tampiloka-outlet-id'] = options.coreOutletId;
     if (options.serviceInstanceId) headers['x-tampiloka-service-id'] = options.serviceInstanceId;
@@ -100,20 +121,26 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
   }
 
   async function getStaffSnapshot(): Promise<CafeSnapshotData> {
-    const res = await fetchFn(
-      `${baseUrl}/api/snapshot?surface=staff&outlet=${encodeURIComponent(options.outletSlug)}`,
-      { method: 'GET', headers: await buildHeaders() }
-    );
+    const url = new URL(endpoint);
+    url.search = new URLSearchParams({ surface: 'staff', outlet: options.outletSlug }).toString();
+    const res = await fetchFn(url, {
+      method: 'GET', headers: await buildHeaders(), credentials: 'omit', redirect: 'error', cache: 'no-store',
+    });
     if (!res.ok) {
       const err = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
       throw new Error(err?.error?.message || `${err?.error?.code || 'SNAPSHOT_ERROR'} (HTTP ${res.status})`);
     }
     const json = (await res.json()) as { data?: Record<string, unknown> };
-    const data = json.data ?? {};
+    if (!json.data || typeof json.data !== 'object' || Array.isArray(json.data)) {
+      throw new Error('Data outlet yang diterima tidak valid.');
+    }
+    const data = json.data;
     const outlet = data.outlet as { name?: string } | undefined;
     const rawItems = (data.catalog ?? data.menuItems ?? []) as Array<Record<string, unknown>>;
     const rawTables = (data.tables ?? []) as Array<Record<string, unknown>>;
     const rawUnits = (data.orderUnits ?? []) as Array<Record<string, unknown>>;
+    const rawServiceRequests = (data.serviceRequests ?? []) as Array<Record<string, unknown>>;
+    const rawRequests = (data.orderRequests ?? []) as Array<Record<string, unknown>>;
     const rawBills = (data.bills ?? []) as Array<Record<string, unknown>>;
     const rawPools = (data.stockPools ?? []) as Array<Record<string, unknown>>;
 
@@ -143,6 +170,7 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
           defaultVariantId: firstVariant?.id ?? '',
           defaultModifierOptionIds,
           variants,
+          manualSoldOut: m.manualSoldOut === true,
           available: m.isAvailable !== false && m.active !== false,
         };
       }),
@@ -151,7 +179,8 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
         code: String(t.code ?? t.label ?? t.name ?? t.id ?? ''),
         area: typeof t.area === 'string' ? t.area : undefined,
         seats: typeof t.capacity === 'number' ? t.capacity : typeof t.seats === 'number' ? t.seats : undefined,
-        status: String(t.status ?? 'AVAILABLE'),
+        qrToken: typeof t.qrToken === 'string' ? t.qrToken : undefined,
+        status: String(t.physicalState ?? t.status ?? ''),
       })),
       orderUnits: rawUnits.map((u) => ({
         id: String(u.id ?? ''),
@@ -160,6 +189,18 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
         variantName: typeof u.variantNameSnapshot === 'string' ? u.variantNameSnapshot : undefined,
         fulfillmentStatus: String(u.fulfillmentStatus ?? 'QUEUED'),
         grossIdr: Number(u.grossIdr ?? 0),
+      })),
+      serviceRequests: rawServiceRequests.map((request) => ({
+        id: String(request.id ?? ''),
+        tableLabel: String(request.tableLabel ?? ''),
+        type: String(request.type ?? ''),
+        state: String(request.state ?? ''),
+      })),
+      orderRequests: rawRequests.map((order) => ({
+        id: String(order.id ?? ''),
+        customerName: String(order.customerName ?? 'Tamu'),
+        tableLabel: String(order.tableLabel ?? 'Bungkus'),
+        state: String(order.state ?? ''),
       })),
       bills: rawBills.map((b) => ({
         id: String(b.id ?? ''),
@@ -182,8 +223,10 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
     command: CafeApiCommand,
     payload: Record<string, unknown>
   ): Promise<{ result: T; snapshot: Record<string, unknown> }> {
-    const res = await fetchFn(`${baseUrl}/api/snapshot`, {
+    const res = await fetchFn(endpoint, {
       method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
       headers: await buildHeaders(),
       body: JSON.stringify({
         surface: 'staff',
@@ -201,6 +244,9 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
       throw new Error(err?.error?.message || `${err?.error?.code || 'COMMAND_FAILED'} (HTTP ${res.status})`);
     }
     const json = (await res.json()) as { data: { result: T; snapshot: Record<string, unknown> } };
+    if (!json.data || typeof json.data.result !== 'object' || json.data.result === null) {
+      throw new Error('Hasil operasi Cafe belum dapat dikonfirmasi.');
+    }
     return json.data;
   }
 
@@ -239,7 +285,7 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
         state: string;
         orderId: string;
         billId: string;
-        totalIdr: number;
+        totalIdr?: number;
       }>('ACCEPT_ORDER_REQUEST', payload),
 
     transitionOrderUnits: (payload: {
