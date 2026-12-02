@@ -16,7 +16,7 @@ function extractCookie(res) {
   return raw.split(/,(?=\s*[^;=]+=[^;]+)/).map((p) => p.split(';')[0].trim()).join('; ');
 }
 
-function startCafeHttpServer(routes) {
+function startCafeHttpServer(routes, browserBundle) {
   return new Promise((resolveServer) => {
     const server = http.createServer(async (req, res) => {
       try {
@@ -34,7 +34,13 @@ function startCafeHttpServer(routes) {
           headers,
           body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
         });
-        const route = new URL(url).pathname === '/api/v1/snapshot' ? routes[req.method] : undefined;
+        const path = new URL(url).pathname;
+        if (browserBundle && (path === '/test/kitchen' || path === '/test/kitchen.js')) {
+          res.setHeader('content-type', path.endsWith('.js') ? 'text/javascript' : 'text/html');
+          res.end(path.endsWith('.js') ? browserBundle : '<!doctype html><meta charset="utf-8"><div id="root"></div><script type="module" src="/test/kitchen.js"></script>');
+          return;
+        }
+        const route = path === '/api/v1/snapshot' ? routes[req.method] : undefined;
         const webRes = route ? await route(webReq) : new Response(null, { status: 404 });
         res.statusCode = webRes.status;
         webRes.headers.forEach((value, key) => res.setHeader(key, value));
@@ -102,6 +108,11 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     'pool_e2e_beans',
     firstVariant.id
   );
+  if (process.env.CAFE_E2E_BROWSER) {
+    sql.prepare(`INSERT INTO tables (id, tenant_id, outlet_id, room_id, area_name, label, qr_token, qr_issued_at)
+      VALUES ('table_e2e', ?, ?, 'room_e2e', 'Utama', 'E2E-01', 'qr_e2e', ?)`)
+      .run(outletRow.tenant_id, outletRow.id, Date.now());
+  }
   // Open cash shift for real payment ledger recording
   sql.prepare(
     `INSERT OR REPLACE INTO cash_shifts (id, tenant_id, outlet_id, drawer_name, operator_name, business_date, state, opening_float_idr, expected_cash_idr, opened_at)
@@ -212,7 +223,8 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     process.env.TAMPILOKA_INTROSPECTION_API_KEY = introspectKey;
 
     process.env.CAFE_WORKSPACE_ORIGINS = 'https://app.tampiloka.site';
-    cafeHttp = await startCafeHttpServer(await import('../routes/api/snapshot.ts'));
+    const browser = process.env.CAFE_E2E_BROWSER ? await import('./workspace-kitchen-browser.mjs') : null;
+    cafeHttp = await startCafeHttpServer(await import('../routes/api/snapshot.ts'), await browser?.makeKitchenBrowserBundle());
 
     const preflight = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot`, {
       method: 'OPTIONS', headers: {
@@ -338,9 +350,17 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     const unitIds = orderUnits.map((u) => u.id);
 
     // STEP 8: Kitchen transitions fulfillment status (PREPARING -> READY -> PICKED_UP)
-    for (const targetStatus of ['PREPARING', 'READY', 'PICKED_UP']) {
-      await kitchenClient.transitionOrderUnits({ unitIds, targetStatus });
+    assert.equal(orderUnits[0].orderMode, 'TAKEAWAY');
+    const kitchenFixture = { token: sitiJwt, coreOutletId: garut.id, serviceInstanceId: cafeSvc.id,
+      outletSlug: cafeConfig.venue.outletSlug, outletName: 'Garut', organizationName: 'Gula Padi' };
+    if (browser) {
+      await browser.completeKitchenOrderInBrowser(cafeHttp.baseUrl, kitchenFixture, unitIds[0], 'TAKEAWAY');
+    } else {
+      for (const targetStatus of ['PREPARING', 'READY', 'PICKED_UP']) {
+        await kitchenClient.transitionOrderUnits({ unitIds, targetStatus });
+      }
     }
+    assert.equal(sql.prepare('SELECT fulfillment_status AS status FROM order_item_units WHERE id = ?').get(unitIds[0]).status, 'PICKED_UP');
     // Kitchen MUST be denied RECORD_PAYMENT (HTTP 403)
     await assert.rejects(
       kitchenClient.recordBillPayment({
@@ -369,6 +389,29 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
     assert.equal(settledBill?.balanceIdr, 0);
     const stockAfter = reloadedSnap.stockPools.find((p) => p.id === 'pool_e2e_beans')?.quantityRemaining;
     assert.equal(stockAfter, 18, 'Stock pool must decrement by consumption_units (2)');
+
+    if (browser) {
+      const table = initialSnap.tables.find(entry => entry.status === 'AVAILABLE');
+      assert.ok(table, 'An available table is required for dine-in verification');
+      const mode = 'DINE_IN';
+      const tableId = table.id;
+      const quote = await cashierClient.createQuote({
+        principalId, mode, tableId,
+        items: [{ menuItemId: targetItem.id, variantId: firstVariant.id,
+          modifierOptionIds: targetItem.defaultModifierOptionIds, note: '', quantity: 1 }],
+      });
+      const orderRequest = await cashierClient.submitOrderRequest({
+        quoteId: quote.result.quoteId, principalId, mode, tableId,
+        customerName: 'Tamu meja E2E', presenceVerified: true, idempotencyKey: crypto.randomUUID(),
+      });
+      const order = await cashierClient.acceptOrderRequest({
+        orderRequestId: orderRequest.result.orderRequestId, paymentPolicyOverride: 'PAY_LATER',
+      });
+      const dineIn = (await kitchenClient.getStaffSnapshot()).orderUnits.find(unit => unit.orderId === order.result.orderId);
+      assert.equal(dineIn?.orderMode, mode);
+      await browser.completeKitchenOrderInBrowser(cafeHttp.baseUrl, kitchenFixture, dineIn.id, mode);
+      assert.equal(sql.prepare('SELECT fulfillment_status AS status FROM order_item_units WHERE id = ?').get(dineIn.id).status, 'DELIVERED');
+    }
 
     // STEP 12: Cross-outlet and cross-service denial (HTTP 403)
     const wrongOutletRes = await fetch(`${cafeHttp.baseUrl}/api/v1/snapshot?surface=staff`, {

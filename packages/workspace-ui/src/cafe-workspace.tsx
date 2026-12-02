@@ -535,7 +535,7 @@ export function CafeWorkspace({
             <div style={{ fontSize: '13px', color: '#71717a' }}>Belum ada antrean unit di dapur.</div>
           ) : (
             orderUnits.map((unit) => (
-              <div key={unit.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div key={unit.id} data-order-unit={unit.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ fontSize: '13px', fontWeight: 700 }}>{unit.itemName}</div>
                 <div style={{ fontSize: '12px', color: '#71717a' }}>Status: {unit.fulfillmentStatus}</div>
                 <div style={{ display: 'flex', gap: '6px' }}>
@@ -549,9 +549,9 @@ export function CafeWorkspace({
                       Siap Saji
                     </button>
                   )}
-                  {unit.fulfillmentStatus === 'READY' && (
-                    <button type="button" disabled={busy} onClick={() => void transitionUnit(unit.id, 'DELIVERED')} style={{ padding: '6px 10px', borderRadius: '999px', border: '1px solid #18181b', background: '#fff', color: '#18181b', fontSize: '12px', cursor: 'pointer' }}>
-                      Diantar
+                  {unit.fulfillmentStatus === 'READY' && unit.orderMode && (
+                    <button type="button" disabled={busy} onClick={() => void transitionUnit(unit.id, unit.orderMode === 'TAKEAWAY' ? 'PICKED_UP' : 'DELIVERED')} style={{ padding: '6px 10px', borderRadius: '999px', border: '1px solid #18181b', background: '#fff', color: '#18181b', fontSize: '12px', cursor: 'pointer' }}>
+                      {unit.orderMode === 'TAKEAWAY' ? 'Diambil' : 'Diantar'}
                     </button>
                   )}
                 </div>
