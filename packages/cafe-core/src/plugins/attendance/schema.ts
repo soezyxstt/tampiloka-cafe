@@ -24,7 +24,7 @@ export const attendanceLocks = pgTable('attendance_locks', {
 
 export const attendanceEvidence = pgTable('attendance_evidence', {
   id: text('id').primaryKey(), tenantId: text('tenant_id').notNull(), outletId: text('outlet_id').notNull(), staffId: text('staff_id').notNull(),
-  contentType: text('content_type'), size: integer('size'), sha256: text('sha256'), createdAt: timestamp('created_at', { withTimezone: true }).notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  contentType: text('content_type'), size: integer('size'), createdAt: timestamp('created_at', { withTimezone: true }).notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   state: text('state').notNull(), nextCheckAt: timestamp('next_check_at', { withTimezone: true }).notNull().defaultNow(), claimedEventId: text('claimed_event_id'), attempts: integer('attempts').notNull().default(0), lastErrorAt: timestamp('last_error_at', { withTimezone: true }), deletedAt: timestamp('deleted_at', { withTimezone: true }), deletedBy: text('deleted_by'),
 }, t => [index('attendance_evidence_retention').on(t.state, t.expiresAt), index('attendance_evidence_reconciliation').on(t.state, t.nextCheckAt, t.id)]);
 

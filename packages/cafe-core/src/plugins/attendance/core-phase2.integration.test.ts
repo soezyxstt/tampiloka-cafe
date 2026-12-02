@@ -9,6 +9,7 @@ import { pushSchema } from 'drizzle-kit/api';
 import { drizzle } from 'drizzle-orm/pglite';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { createEvidenceLinks } from './evidence-links.ts';
+import { attendanceEvidenceIntegrity } from './evidence-integrity-schema.ts';
 import { createIdentityAttendanceRuntime } from './identity-runtime.ts';
 import * as schema from './schema.ts';
 import { createLocalEvidenceStore } from './storage/index.mjs';
@@ -50,7 +51,7 @@ test('uses built Core Phase 2 introspection for real outlet entitlements, geofen
       "INSERT INTO outlet_geofences (outlet_id, latitude, longitude, radius_meters) VALUES ('entitled',-6,107,100), ('denied',-6,107,100)",
     ], 'write');
     const database = drizzle(cafe, { schema });
-    await (await pushSchema(schema, drizzle(cafe))).apply();
+    await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(cafe))).apply();
     await database.insert(schema.attendanceEvents).values([
       { id: 'own-event', tenantId: 'tenant', outletId: 'entitled' },
       { id: 'foreign-event', tenantId: 'other', outletId: 'entitled' },

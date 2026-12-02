@@ -5,6 +5,7 @@ import type { AttendanceOutletResolver, AttendancePrincipal, BiometricProvider, 
 import type { EvidenceLinks } from './evidence-links.ts';
 import type { EvidenceReference, EvidenceStore } from './storage/index.mjs';
 import { attendanceEvidence } from './schema.ts';
+import { attendanceEvidenceIntegrity } from './evidence-integrity-schema.ts';
 import { createAttendanceRepository } from './repository.ts';
 import { AttendanceError, createAttendanceService } from './service.ts';
 import { createAttendanceHandler } from './api.ts';
@@ -53,7 +54,7 @@ export function createAttendanceRuntime(options: AttendanceRuntimeOptions) {
   if (provider !== 'postgresql' && provider !== 'pglite') throw new Error('Attendance requires PostgreSQL or PGlite');
   if (!options.principal || !options.policy || !options.allowedOrigins.length || !options.allowedOrigins.every(validOrigin)) throw new Error('Invalid attendance host configuration');
   const { database, store } = options;
-  const ref = (row: typeof attendanceEvidence.$inferSelect): EvidenceReference => ({ id: row.id, contentType: (row.contentType || 'image/jpeg') as EvidenceReference['contentType'], size: row.size || 1, sha256: row.sha256 ?? undefined, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() });
+  const ref = (row: typeof attendanceEvidence.$inferSelect, sha256?: string): EvidenceReference => ({ id: row.id, contentType: (row.contentType || 'image/jpeg') as EvidenceReference['contentType'], size: row.size || 1, sha256, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() });
   const scope = (row: typeof attendanceEvidence.$inferSelect) => ({ tenantId: row.tenantId, outletId: row.outletId, employeeId: row.staffId });
   const repository = createAttendanceRepository(database, { claimEvidence: true, uploadMaxAgeMs: options.uploadMaxAgeMs });
   const service = createAttendanceService({ repository, biometric: options.biometric, evidence: { verify: async ({ key, principal, outletId }) => {
@@ -101,19 +102,35 @@ export function createAttendanceRuntime(options: AttendanceRuntimeOptions) {
             if (!principal.outletIds.includes(outlet)) return json({ error: 'FORBIDDEN' }, 403);
             const bytes = await bounded(request, MAX_IMAGE); const id = randomUUID(); const now = new Date();
             await database.insert(attendanceEvidence).values({ id, tenantId: principal.tenantId, outletId: outlet, staffId: principal.staffId, createdAt: now, expiresAt: new Date(now.getTime() + 60_000), state: 'pending' });
-            try { const uploaded = await store.put({ tenantId: principal.tenantId, outletId: outlet, employeeId: principal.staffId }, bytes, id); const [completed] = await database.update(attendanceEvidence).set({ state: 'ready', contentType: uploaded.contentType, size: uploaded.size, sha256: uploaded.sha256, createdAt: new Date(uploaded.createdAt), expiresAt: new Date(uploaded.expiresAt) }).where(and(eq(attendanceEvidence.id, id), eq(attendanceEvidence.state, 'pending'))).returning(); if (!completed) throw new Error('RESERVATION_CANCELLED'); return json({ evidenceKey: id }, 201); }
+            try {
+              const uploaded = await store.put({ tenantId: principal.tenantId, outletId: outlet, employeeId: principal.staffId }, bytes, id);
+              await database.transaction(async tx => {
+                const [completed] = await tx.update(attendanceEvidence).set({
+                  state: 'ready', contentType: uploaded.contentType, size: uploaded.size,
+                  createdAt: new Date(uploaded.createdAt), expiresAt: new Date(uploaded.expiresAt),
+                }).where(and(eq(attendanceEvidence.id, id), eq(attendanceEvidence.state, 'pending'))).returning({ id: attendanceEvidence.id });
+                if (!completed) throw new Error('RESERVATION_CANCELLED');
+                if (uploaded.sha256) {
+                  await tx.insert(attendanceEvidenceIntegrity).values({ evidenceId: id, sha256: uploaded.sha256 });
+                }
+              });
+              return json({ evidenceKey: id }, 201);
+            }
             catch { const [row] = await database.select().from(attendanceEvidence).where(eq(attendanceEvidence.id, id)); if (row) { try { await remove(row, principal.staffId); } catch {} } return json({ error: 'UPLOAD_FAILED' }, 422); }
           }
           const id = url.searchParams.get('id') || '';
           const [row] = await database.select().from(attendanceEvidence).where(and(eq(attendanceEvidence.id, id), eq(attendanceEvidence.tenantId, principal.tenantId), eq(attendanceEvidence.outletId, outlet)));
           if (!row || (row.staffId !== principal.staffId && !principal.supervisorOutletIds.includes(outlet))) return json({ error: 'NOT_FOUND' }, 404);
           if (request.method === 'GET') {
-            if (row.state !== 'ready' || !row.sha256 || row.expiresAt <= new Date() ||
+            if (row.state !== 'ready' || row.expiresAt <= new Date() ||
                 (options.evidenceLinks && !options.evidenceLinks.verify(principal, outlet, id, url.searchParams))) {
               return json({ error: 'NOT_FOUND' }, 404);
             }
-            const image = await store.read(scope(row), ref(row));
-            if (createHash('sha256').update(image.bytes).digest('hex') !== row.sha256) {
+            const [integrity] = await database.select({ sha256: attendanceEvidenceIntegrity.sha256 })
+              .from(attendanceEvidenceIntegrity).where(eq(attendanceEvidenceIntegrity.evidenceId, row.id));
+            if (!integrity) return json({ error: 'NOT_FOUND' }, 404);
+            const image = await store.read(scope(row), ref(row, integrity.sha256));
+            if (createHash('sha256').update(image.bytes).digest('hex') !== integrity.sha256) {
               return json({ error: 'ATTENDANCE_UNAVAILABLE' }, 503);
             }
             return new Response(new Uint8Array(image.bytes), { headers: {

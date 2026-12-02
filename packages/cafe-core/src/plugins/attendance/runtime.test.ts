@@ -8,13 +8,14 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { pushSchema } from 'drizzle-kit/api';
 import sharp from 'sharp';
 import * as schema from './schema.ts';
+import { attendanceEvidenceIntegrity } from './evidence-integrity-schema.ts';
 import { createAttendanceRuntime } from './runtime.ts';
 import { createLocalEvidenceStore } from './storage/index.mjs';
 
 test('private attendance lifecycle and security', async () => {
  const dir = await mkdtemp(join(tmpdir(), 'attendance-')); const client = new PGlite();
  try {
-  const database = drizzle(client, { schema }); await (await pushSchema(schema, drizzle(client))).apply();
+  const database = drizzle(client, { schema }); await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(client))).apply();
   const runtime = createAttendanceRuntime({ database: database as never, databaseKind: 'pglite', store: createLocalEvidenceStore({ directory: dir, retentionSeconds: 3600 }), allowedOrigins: ['https://cafe.test'], member: async (_tenant, _outlet, staff) => staff === 'staff', principal: { authenticate: async r => r.headers.get('authorization') === 'staff' ? { tenantId: 'tenant', staffId: 'staff', outletIds: ['outlet'], supervisorOutletIds: [] } : r.headers.get('authorization') === 'supervisor' ? { tenantId: 'tenant', staffId: 'boss', outletIds: [], supervisorOutletIds: ['outlet'] } : null }, policy: async (tenantId, outletId) => ({ tenantId, outletId, latitude: -6, longitude: 107, radiusMeters: 100, maxAccuracyMeters: 30, maxLocationAgeMs: 60000, timezone: 'Asia/Jakarta', businessCutoff: '04:00', requireFace: false, requireLiveness: false }) });
   const call = (query: string, method: string, body?: BodyInit, auth = 'staff', origin = 'https://cafe.test') => runtime.handle(new Request(`https://cafe.test/api/attendance${query}`, { method, headers: { authorization: auth, origin }, body }));
   const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer();
@@ -49,7 +50,7 @@ test('private attendance lifecycle and security', async () => {
 test('retention reconciles a late upload and retries tombstones after interrupted completion', async () => {
  const client = new PGlite();
  try {
-  const database = drizzle(client, { schema }); await (await pushSchema(schema, drizzle(client))).apply();
+  const database = drizzle(client, { schema }); await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(client))).apply();
   let release!: () => void, started!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
   const entered = new Promise<void>(resolve => { started = resolve; });
@@ -76,17 +77,16 @@ test('retention reconciles a late upload and retries tombstones after interrupte
   assert.equal(objects.has(pending.id), false);
   // A write arriving after even the last successful deletion is removed on the next run.
   objects.add(pending.id); await runtime.retain(new Date(Date.now() + 180000)); assert.equal(objects.has(pending.id), false);
-  // A failed SQL completion and failed compensation leave the reservation retryable.
-  let failUpdate = false;
-  const flakyDatabase = new Proxy(database, { get(target, prop, receiver) {
-   if (prop === 'update' && failUpdate) return () => { throw Error('database unavailable'); };
-   return Reflect.get(target, prop, receiver);
-  } });
-  const failingRuntime = createAttendanceRuntime({ database: flakyDatabase as never, databaseKind: 'pglite', store: { ...store, async put(_scope, _bytes, id) { objects.add(id!); failUpdate = true; return { id: id!, contentType: 'image/png', size: 1, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; } }, allowedOrigins: ['https://cafe.test'], principal: { authenticate: async () => ({ tenantId: 'tenant', staffId: 'staff', outletIds: ['outlet'], supervisorOutletIds: [] }) }, policy: async (tenantId, outletId) => ({ tenantId, outletId, latitude: 0, longitude: 0, radiusMeters: 100, maxAccuracyMeters: 30, maxLocationAgeMs: 60000, timezone: 'UTC', businessCutoff: '04:00', requireFace: false, requireLiveness: false }) });
+  // A failed checksum insert rolls back completion even when storage cleanup fails.
+  const failingRuntime = createAttendanceRuntime({ database: database as never, databaseKind: 'pglite', store: { ...store, async put(_scope, _bytes, id) { objects.add(id!); return { id: id!, contentType: 'image/png', size: 1, sha256: 'invalid', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; } }, allowedOrigins: ['https://cafe.test'], principal: { authenticate: async () => ({ tenantId: 'tenant', staffId: 'staff', outletIds: ['outlet'], supervisorOutletIds: [] }) }, policy: async (tenantId, outletId) => ({ tenantId, outletId, latitude: 0, longitude: 0, radiusMeters: 100, maxAccuracyMeters: 30, maxLocationAgeMs: 60000, timezone: 'UTC', businessCutoff: '04:00', requireFace: false, requireLiveness: false }) });
   failDelete = true;
   const failed = await failingRuntime.handle(new Request('https://cafe.test/api/attendance?resource=evidence&outletId=outlet', { method: 'POST', headers: { origin: 'https://cafe.test' }, body: 'image' }));
   assert.equal(failed.status, 422); assert.equal(objects.size, 1);
-  failUpdate = false; failDelete = false;
+  assert.equal((await database.select().from(attendanceEvidenceIntegrity)).length, 0);
+  const [retryable] = (await database.select().from(schema.attendanceEvidence)).filter(row => row.id !== pending.id);
+  assert.equal(retryable.state, 'deleting');
+  assert.equal(retryable.contentType, null);
+  failDelete = false;
   await runtime.retain(new Date(Date.now() + 120000)); assert.equal(objects.size, 0);
 
  } finally { await client.close(); }
@@ -95,7 +95,7 @@ test('retention reconciles a late upload and retries tombstones after interrupte
 test('bounded retention makes progress across backlog, retries failures, and revisits late writes', async () => {
  const client = new PGlite();
  try {
-  const database = drizzle(client, { schema }); await (await pushSchema(schema, drizzle(client))).apply();
+  const database = drizzle(client, { schema }); await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(client))).apply();
   const now = Date.now(); const objects = new Set<string>(); let operations = 0; let fail = true;
   const rows = Array.from({ length: 70 }, (_, i) => ({ id: `old-${String(i).padStart(3, '0')}`, tenantId: 't', outletId: 'o', staffId: 's', createdAt: new Date(now - 100000), expiresAt: new Date(now - 1000), state: 'deleted', nextCheckAt: new Date(now - 1000) }));
   await database.insert(schema.attendanceEvidence).values([...rows, { ...rows[0], id: 'new', state: 'ready' }]); objects.add('new'); objects.add('old-000');

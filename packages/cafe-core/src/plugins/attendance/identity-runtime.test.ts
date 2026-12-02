@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import sharp from 'sharp';
 import { createEvidenceLinks } from './evidence-links.ts';
+import { attendanceEvidenceIntegrity } from './evidence-integrity-schema.ts';
 import { createIdentityAttendanceRuntime } from './identity-runtime.ts';
 import * as schema from './schema.ts';
 import { createLocalEvidenceStore } from './storage/index.mjs';
@@ -19,7 +20,7 @@ test('Core-gated attendance records server time and gives owner/admin expiring e
   const client = new PGlite();
   try {
     const database = drizzle(client, { schema });
-    await (await pushSchema(schema, drizzle(client))).apply();
+    await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(client))).apply();
     const { privateKey, publicKey } = await generateKeyPair('ES256');
     const issuer = 'https://identity.test';
     const origin = 'https://portal.test';
@@ -154,8 +155,8 @@ test('Core-gated attendance records server time and gives owner/admin expiring e
     enabled = true;
     evidenceClock += 60_001;
     assert.equal((await call(proofUrl, owner)).status, 404);
-    await database.update(schema.attendanceEvidence).set({ sha256: null })
-      .where(eq(schema.attendanceEvidence.id, first));
+    await database.delete(attendanceEvidenceIntegrity)
+      .where(eq(attendanceEvidenceIntegrity.evidenceId, first));
     const legacyReport = await (await call(reviewUrl, owner)).json();
     assert.equal(legacyReport.events[1].id, checkedIn.id);
     assert.equal(legacyReport.events[1].evidence, null);

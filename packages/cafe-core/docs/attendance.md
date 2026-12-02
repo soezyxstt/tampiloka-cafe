@@ -14,7 +14,7 @@ Set a dedicated `ATTENDANCE_RETENTION_TOKEN` on the Cafe server through Infisica
 
 ## Other hosts
 
-Apply migrations `0001_attendance.sql` through `0005_evidence_sha256.sql` in order using the deployment's PostgreSQL migration system, or use the Cafe schema push for a new database. Restrict database roles and enforce append-only audit privileges for events and corrections. A custom host can compose the runtime with trusted server adapters for real session verification, current outlet membership, supervisor permissions and policy.
+Apply migrations `0001_attendance.sql` through `0005_evidence_sha256.sql` in order using the deployment's PostgreSQL migration system. The checksum table is part of the server migrations. Restrict database roles and enforce append-only audit privileges for events and corrections. A custom host can compose the runtime with trusted server adapters for real session verification, current outlet membership, supervisor permissions and policy.
 
 ```ts
 import { db } from '@/src/db/index';
