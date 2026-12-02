@@ -24,7 +24,20 @@ export async function readAttendance(request: Request, deps: { database: Databas
       ? deps.evidenceLinks?.issue(principal, outlet, evidence.id)
         ?? `?${new URLSearchParams({ resource: 'evidence', outletId: outlet, id: evidence.id })}`
       : null;
-    return { id: event.id, staffId: event.staffId, kind: event.kind, occurredAt: event.occurredAt.toISOString(), businessDate: event.businessDate, shiftId: event.shiftId, sequence: event.sequence, effectiveAt: (corrections[0]?.correctedAt || event.occurredAt).toISOString(), corrections: corrections.slice(0, 50).map(c => ({ id: c.id, supervisorId: c.supervisorId, reason: c.reason, correctedAt: c.correctedAt.toISOString(), recordedAt: c.recordedAt.toISOString(), sequence: c.sequence })), correctionsTruncated: corrections.length > 50, evidence: readUrl ? { readUrl } : null };
+    return {
+      id: event.id, staffId: event.staffId, kind: event.kind,
+      occurredAt: event.occurredAt.toISOString(), businessDate: event.businessDate,
+      shiftId: event.shiftId, sequence: event.sequence,
+      effectiveAt: (corrections[0]?.correctedAt || event.occurredAt).toISOString(),
+      corrections: corrections.slice(0, 50).map(c => ({ id: c.id, supervisorId: c.supervisorId, reason: c.reason, correctedAt: c.correctedAt.toISOString(), recordedAt: c.recordedAt.toISOString(), sequence: c.sequence })),
+      correctionsTruncated: corrections.length > 50,
+      evidence: readUrl ? { readUrl } : null,
+      ...(resource === 'review' && { location: {
+        latitude: event.latitude,
+        longitude: event.longitude,
+        accuracyMeters: event.accuracyMeters,
+      } }),
+    };
   };
   if (resource === 'status') {
     const key = q.get('idempotencyKey');

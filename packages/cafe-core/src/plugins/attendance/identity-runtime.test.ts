@@ -123,6 +123,11 @@ test('Core-gated attendance records server time and gives owner/admin expiring e
     assert.equal(review.status, 200);
     const report = await review.json();
     assert.equal(report.events.length, 2);
+    assert.deepEqual(report.events[1].location, { latitude: -6, longitude: 107, accuracyMeters: 5 });
+    const myHistory = await (await call('?resource=history&outletId=outlet', employee)).json();
+    assert.ok(myHistory.events.every((event: object) => !Object.hasOwn(event, 'location')));
+    const myStatus = await (await call('?resource=status&outletId=outlet', employee)).json();
+    assert.equal(Object.hasOwn(myStatus.current, 'location'), false);
     const proofUrl = report.events[1].evidence.readUrl;
     assert.equal((await call(`${evidenceUrl}&id=${first}`, owner)).status, 404);
     assert.equal((await call(proofUrl, admin)).status, 404, 'proof belongs to its original principal');
