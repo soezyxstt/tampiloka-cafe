@@ -22,7 +22,7 @@ test('local PostgreSQL migrations, mounted route and concurrent attendance', { s
    try {
     await c.query('BEGIN');
     await c.query('CREATE TABLE IF NOT EXISTS attendance_migrations (version text PRIMARY KEY)');
-    for (const file of ['0001_attendance.sql', '0002_evidence.sql', '0003_retention_schedule.sql', '0004_canceled.sql']) {
+    for (const file of ['0001_attendance.sql', '0002_evidence.sql', '0003_retention_schedule.sql', '0004_canceled.sql', '0005_evidence_sha256.sql']) {
      if (!(await c.query('SELECT 1 FROM attendance_migrations WHERE version=$1', [file])).rowCount) {
       await c.query(await readFile(new URL(`./migrations/${file}`, import.meta.url), 'utf8'));
       await c.query('INSERT INTO attendance_migrations VALUES ($1)', [file]);

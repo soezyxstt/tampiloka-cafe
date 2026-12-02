@@ -17,12 +17,8 @@ docker run -d --name "$s3" --memory=512m --cpus=1 -p 127.0.0.1:28333:8333 -v "$w
 export ATTENDANCE_TEST_DATABASE_URL="postgresql://postgres:$password@127.0.0.1:25439/postgres"
 export ATTENDANCE_TEST_S3_ENDPOINT=http://127.0.0.1:28333 ATTENDANCE_TEST_S3_BUCKET=attendance-test-bucket ATTENDANCE_TEST_S3_REGION=us-east-1 ATTENDANCE_TEST_S3_ACCESS_KEY=attendance-test-key ATTENDANCE_TEST_S3_SECRET_KEY="$secret"
 for i in {1..30}; do docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1 && curl -s -o /dev/null "$ATTENDANCE_TEST_S3_ENDPOINT" && break; sleep 1; done
-uv pip install --quiet --python /usr/bin/python3 --target "$work/boto" boto3==1.44.0
-PYTHONPATH="$work/boto" /usr/bin/python3 - <<'PY'
-import boto3, os
-from botocore.config import Config
-client=boto3.client('s3',endpoint_url=os.environ['ATTENDANCE_TEST_S3_ENDPOINT'],region_name=os.environ['ATTENDANCE_TEST_S3_REGION'],aws_access_key_id=os.environ['ATTENDANCE_TEST_S3_ACCESS_KEY'],aws_secret_access_key=os.environ['ATTENDANCE_TEST_S3_SECRET_KEY'],config=Config(signature_version='s3v4',s3={'addressing_style':'path'}))
-client.create_bucket(Bucket=os.environ['ATTENDANCE_TEST_S3_BUCKET'])
-PY
+printf 'user = "%s:%s"\n' "$ATTENDANCE_TEST_S3_ACCESS_KEY" "$ATTENDANCE_TEST_S3_SECRET_KEY" |
+  curl --config - --aws-sigv4 "aws:amz:$ATTENDANCE_TEST_S3_REGION:s3" --fail --silent --show-error \
+    -X PUT "$ATTENDANCE_TEST_S3_ENDPOINT/$ATTENDANCE_TEST_S3_BUCKET" > /dev/null
 cd "$root"
-pnpm --filter @tampiloka/template-cafe exec node --experimental-strip-types --test src/plugins/attendance/engine.integration.test.ts
+pnpm --filter @tampiloka/cafe-core exec node --experimental-strip-types --test --test-concurrency=1 src/plugins/attendance/engine.integration.test.ts

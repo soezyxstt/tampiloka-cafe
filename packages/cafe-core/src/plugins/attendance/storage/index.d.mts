@@ -1,6 +1,6 @@
 export type EvidenceScope = { tenantId: string; outletId: string; employeeId: string };
 /** Persist on the server only; this is not an authorization token. */
-export type EvidenceReference = { id: string; contentType: 'image/jpeg' | 'image/png' | 'image/webp'; size: number; createdAt: string; expiresAt: string };
+export type EvidenceReference = { id: string; contentType: 'image/jpeg' | 'image/png' | 'image/webp'; size: number; sha256?: string; createdAt: string; expiresAt: string };
 export interface EvidenceStore {
   put(scope: EvidenceScope, bytes: Uint8Array, reservedId?: string): Promise<EvidenceReference>;
   read(scope: EvidenceScope, reference: EvidenceReference): Promise<{ bytes: Buffer; contentType: EvidenceReference['contentType'] }>;

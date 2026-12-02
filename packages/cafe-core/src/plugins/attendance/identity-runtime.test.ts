@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { pushSchema } from 'drizzle-kit/api';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import sharp from 'sharp';
@@ -134,11 +135,23 @@ test('Core-gated attendance records server time and gives owner/admin expiring e
     const adminProof = (await (await call(reviewUrl, admin)).json()).events[1].evidence.readUrl;
     assert.equal((await call(adminProof, admin)).headers.get('content-type'), 'image/jpeg');
     assert.equal((await call(proofUrl, owner)).status, 200);
+    const privatePath = join(directory, 'attendance', 'tenant', 'outlet', 'employee', first);
+    const normalized = await readFile(privatePath);
+    const changed = Buffer.from(normalized);
+    changed[changed.length - 1] ^= 1;
+    await writeFile(privatePath, changed);
+    assert.equal((await call(proofUrl, owner)).status, 503);
+    await writeFile(privatePath, normalized);
     enabled = false;
     assert.equal((await call(proofUrl, owner)).status, 403);
     enabled = true;
     evidenceClock += 60_001;
     assert.equal((await call(proofUrl, owner)).status, 404);
+    await database.update(schema.attendanceEvidence).set({ sha256: null })
+      .where(eq(schema.attendanceEvidence.id, first));
+    const legacyReport = await (await call(reviewUrl, owner)).json();
+    assert.equal(legacyReport.events[1].id, checkedIn.id);
+    assert.equal(legacyReport.events[1].evidence, null);
   } finally {
     await client.close();
     await rm(directory, { recursive: true, force: true });

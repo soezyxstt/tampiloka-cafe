@@ -8,11 +8,13 @@ Cafe/Resto and Operations can opt into the server-only attendance API. The Cafe 
 - Enable `selfie-attendance` and set the geofence for the bound outlet in Core. Configure `ATTENDANCE_ALLOWED_ORIGINS` as a comma-separated list of exact portal and native WebView origins. A cross-site write requires an origin in that list and a verified OAuth access token. The request supplies neither the tenant binding nor the staff ID.
 - Configure `ATTENDANCE_S3_ENDPOINT`, `ATTENDANCE_S3_REGION`, `ATTENDANCE_S3_BUCKET`, `ATTENDANCE_S3_ACCESS_KEY_ID`, `ATTENDANCE_S3_SECRET_ACCESS_KEY`, optional `ATTENDANCE_S3_SESSION_TOKEN`, `ATTENDANCE_RETENTION_SECONDS`, and the separate `ATTENDANCE_EVIDENCE_SIGNING_KEY` of at least 32 bytes through the confirmed Tampiloka Infisical environment. Schedule evidence retention as described below.
 - The outlet uses the Cafe timezone, `ATTENDANCE_BUSINESS_CUTOFF` (default `00:00`), and `ATTENDANCE_MAX_ACCURACY_METERS` (default 50, capped at the geofence radius). Location fixes expire after 60 seconds. `ATTENDANCE_TENANT_SLUG` and `ATTENDANCE_OUTLET_SLUG` can override the Cafe route slugs to match Core.
-- Manager, cashier, kitchen, and staff can record and view their own attendance. Owner and admin can review evidence within the bound outlet. Evidence links are signed for the authenticated reviewer and expire after 60 seconds. Refresh the report to renew an expired link.
+- Manager, cashier, kitchen, and staff can record and view their own attendance. Owner and admin review requires an active Core membership and the `attendance:evidence:review` permission in the bound outlet and service. Core authorizes that permission for scoped owner/admin assignments. Both filtered and unfiltered reports use those bounds. Evidence links are signed for the authenticated reviewer and expire after 60 seconds. Refresh the report to renew an expired link.
+
+Set a dedicated `ATTENDANCE_RETENTION_TOKEN` on the Cafe server through Infisical. Configure the same secret for the **Cafe attendance retention** workflow and set `ATTENDANCE_RETENTION_URL` to the bound Cafe's HTTPS `/api/internal/attendance-retention` endpoint. The workflow calls every five minutes. Failed deletions remain scheduled in PostgreSQL and the next run retries them. Each configured Cafe job scans only its bound tenant and outlet. Schedule additional hosts with their own URL and token.
 
 ## Other hosts
 
-Apply `src/plugins/attendance/migrations/0001_attendance.sql` and `0002_evidence.sql`, then `0003_retention_schedule.sql` and `0004_canceled.sql` using the deployment's PostgreSQL migration system, or use the Cafe schema push for a new database. Restrict database roles and enforce append-only audit privileges for events and corrections. A custom host can compose the runtime with trusted server adapters for real session verification, current outlet membership, supervisor permissions and policy.
+Apply migrations `0001_attendance.sql` through `0005_evidence_sha256.sql` in order using the deployment's PostgreSQL migration system, or use the Cafe schema push for a new database. Restrict database roles and enforce append-only audit privileges for events and corrections. A custom host can compose the runtime with trusted server adapters for real session verification, current outlet membership, supervisor permissions and policy.
 
 ```ts
 import { db } from '@/src/db/index';
@@ -50,6 +52,8 @@ All mutations require an exact configured `Origin`. The Cafe Identity integratio
 `runtime.test.ts` is an executable PGlite and private filesystem composition example using injected test-only authentication; never deploy that adapter. Production requires real PostgreSQL concurrency testing, a real auth adapter, private S3 provider validation, operational retention and privacy policy, and full Cafe regression before use.
 
 Local PostgreSQL and optional S3 transport verification instructions and limits are in [attendance-storage.md](attendance-storage.md). Apply migrations once in order with version tracking; direct replay of 0001/0002 is not supported.
+
+To exercise the actual Core entitlement and geofence contract, set `ATTENDANCE_TEST_CORE_ROOT` to a built Phase 2 Core checkout and run `pnpm --filter @tampiloka/cafe-core test:attendance`. That fixture creates its own Core database and verifies an enabled outlet, a disabled override, missing geofence, and owner/admin scope across outlets and tenants.
 
 ## Staff interface
 

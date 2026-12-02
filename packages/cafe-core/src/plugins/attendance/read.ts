@@ -20,7 +20,7 @@ export async function readAttendance(request: Request, deps: { database: Databas
   const render = async (event: typeof attendanceEvents.$inferSelect) => {
     const corrections = await database.select().from(attendanceCorrections).where(and(eq(attendanceCorrections.tenantId, principal.tenantId), eq(attendanceCorrections.outletId, outlet), eq(attendanceCorrections.eventId, event.id))).orderBy(desc(attendanceCorrections.sequence)).limit(51);
     const [evidence] = await database.select().from(attendanceEvidence).where(and(eq(attendanceEvidence.id, event.evidenceKey), eq(attendanceEvidence.tenantId, principal.tenantId), eq(attendanceEvidence.outletId, outlet), eq(attendanceEvidence.claimedEventId, event.id)));
-    const readUrl = evidence?.state === 'ready' && evidence.expiresAt > new Date()
+    const readUrl = evidence?.state === 'ready' && evidence.sha256 && evidence.expiresAt > new Date()
       ? deps.evidenceLinks?.issue(principal, outlet, evidence.id)
         ?? `?${new URLSearchParams({ resource: 'evidence', outletId: outlet, id: evidence.id })}`
       : null;

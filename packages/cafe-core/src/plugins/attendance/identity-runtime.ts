@@ -11,6 +11,7 @@ import { AttendanceError } from './service.ts';
 
 const staffRoles: readonly CafeStaffRole[] = ['manager', 'cashier', 'kitchen', 'staff'];
 const supervisorRoles: readonly CafeStaffRole[] = ['owner', 'admin'];
+const reviewPermission = 'attendance:evidence:review';
 const geofenceSchema = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
@@ -52,6 +53,7 @@ export function createIdentityAttendanceRuntime(options: {
   return createAttendanceRuntime({
     ...options.runtime,
     allowCrossSiteBearer: true,
+    retentionScope: { tenantId, outletId },
     principal: {
       async authenticate(request) {
         const outlet = request.headers.get('x-tampiloka-outlet-id');
@@ -70,13 +72,21 @@ export function createIdentityAttendanceRuntime(options: {
           return null;
         }
         if (access.mode !== 'identity') return null;
+        const review = supervisorRoles.includes(access.role) && await introspectStaffAccess(identity, {
+          userId: access.userId,
+          outletId,
+          serviceInstanceId,
+          allowedRoles: supervisorRoles,
+          requiredPermission: reviewPermission,
+        });
+        const reviewer = review && review.active === true && review.role && supervisorRoles.includes(review.role) ? review : null;
         const principal: AttendancePrincipal = {
           tenantId,
           staffId: access.userId,
           outletIds: staffRoles.includes(access.role) ? [outletId] : [],
-          supervisorOutletIds: supervisorRoles.includes(access.role) ? [outletId] : [],
+          supervisorOutletIds: reviewer ? [outletId] : [],
         };
-        const { entitlements, geofence } = access.attendance ?? {};
+        const { entitlements, geofence } = reviewer ?? access.attendance ?? {};
         const parsed = geofenceSchema.safeParse(geofence);
         if (Array.isArray(entitlements) && entitlements.includes('selfie-attendance') && parsed.success) {
           policies.set(principal, {

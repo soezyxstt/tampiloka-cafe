@@ -1,0 +1,38 @@
+name: Cafe attendance retention
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cafe-attendance-retention
+  cancel-in-progress: false
+
+jobs:
+  retain:
+    if: vars.ATTENDANCE_RETENTION_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      ATTENDANCE_RETENTION_URL: ${{ vars.ATTENDANCE_RETENTION_URL }}
+      ATTENDANCE_RETENTION_TOKEN: ${{ secrets.ATTENDANCE_RETENTION_TOKEN }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --input-type=module <<'NODE'
+          const url = new URL(process.env.ATTENDANCE_RETENTION_URL);
+          if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
+              url.pathname !== '/api/internal/attendance-retention' || !process.env.ATTENDANCE_RETENTION_TOKEN) {
+            throw new Error('Invalid Cafe attendance retention target or missing job token');
+          }
+          const response = await fetch(url, {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
+            headers: { authorization: 'Bearer ' + process.env.ATTENDANCE_RETENTION_TOKEN },
+          });
+          if (!response.ok) throw new Error('Attendance retention request failed with HTTP ' + response.status);
+          NODE

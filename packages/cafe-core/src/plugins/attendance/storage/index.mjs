@@ -42,14 +42,14 @@ function createStore(adapter, retentionSeconds) {
       const key = keyFor(scope, { id });
       const image = await normalize(bytes);
       const now = Date.now();
-      const ref = { id, contentType: image.contentType, size: image.bytes.length, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + retentionSeconds * 1000).toISOString() };
+      const ref = { id, contentType: image.contentType, size: image.bytes.length, sha256: sha(image.bytes), createdAt: new Date(now).toISOString(), expiresAt: new Date(now + retentionSeconds * 1000).toISOString() };
       await adapter.put(key, image.bytes, image.contentType);
       return ref;
     },
     async read(scope, ref) {
       const key = keyFor(scope, ref); validateRef(ref, true);
       const bytes = await adapter.read(key);
-      if (bytes.length !== ref.size || bytes.length > MAX_BYTES) throw new Error('Evidence integrity error');
+      if (bytes.length !== ref.size || bytes.length > MAX_BYTES || (ref.sha256 && sha(bytes) !== ref.sha256)) throw new Error('Evidence integrity error');
       return { bytes, contentType: ref.contentType };
     },
     async delete(scope, ref) { const key = keyFor(scope, ref); validateRef(ref, false); await adapter.delete(key); }
@@ -84,7 +84,7 @@ export function createS3EvidenceStore({ endpoint, region, bucket, accessKeyId, s
     const signingKey = hmac(hmac(hmac(hmac(`AWS4${secretAccessKey}`, day), region), 's3'), 'aws4_request');
     headers.authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${names.join(';')}, Signature=${hmac(signingKey, stringToSign).toString('hex')}`;
     let response;
-    try { response = await request(url, { method, headers, ...(body ? { body } : {}), redirect: 'error' }); } catch { throw new Error('Evidence storage request failed'); }
+    try { response = await request(url, { method, headers, ...(body ? { body } : {}), redirect: 'error', signal: AbortSignal.timeout(10_000) }); } catch { throw new Error('Evidence storage request failed'); }
     if (!response.ok && !(method === 'DELETE' && response.status === 404)) throw new Error(`Evidence storage request failed (${response.status})`);
     if (method !== 'GET') return;
     if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Evidence size exceeded');
