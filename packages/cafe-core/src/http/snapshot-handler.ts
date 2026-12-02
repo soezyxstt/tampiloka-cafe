@@ -2,15 +2,29 @@ import { randomUUID } from 'node:crypto';
 import { getStaticCatalogSnapshot, isStaticCatalogMode } from '../catalog/static-catalog.ts';
 import { cafeConfig, hasStaffModules, isModuleEnabled } from '../config/cafe.ts';
 import { assertCommandAllowed, CapabilityError } from '../domain/capabilities.ts';
-import { assertTransactionRuntime } from '../db/runtime.ts';
-import { verifyStaffIdentityRequest } from '../auth/tampiloka-identity.ts';
+import { assertTransactionRuntime, assertValidOutlet, isProductionTransactionRuntime } from '../db/runtime.ts';
+import { getIdentityConfigFromEnv, verifyStaffIdentityRequest } from '../auth/tampiloka-identity.ts';
 import {
   assertStaffCommandAuthorized,
   getAllowedRolesForStaffCommand,
 } from '../auth/command-rbac.ts';
+import { publishOrderNotice } from './publish-order-notice.ts';
 import { validateCommandPayload } from '../contracts/snapshot-api.ts';
 
 const makeId = (prefix: string) => `${prefix}_${randomUUID()}`;
+
+function verifyBoundStaffRequest(
+  headers: Headers,
+  outletSlug: string,
+  options: Parameters<typeof verifyStaffIdentityRequest>[1],
+) {
+  assertValidOutlet(outletSlug, cafeConfig.venue.outletSlug);
+  const config = getIdentityConfigFromEnv();
+  if (isProductionTransactionRuntime() && (!config?.coreOutletId || !config.serviceInstanceId)) {
+    throw new CapabilityError('STAFF_SCOPE_NOT_CONFIGURED', 'Outlet dan layanan Tampiloka belum terikat pada backend ini.', 503);
+  }
+  return verifyStaffIdentityRequest(headers, { ...options, config });
+}
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -36,7 +50,7 @@ export async function handleSnapshotGet(req: Request): Promise<Response> {
 
     let staffAuth: Awaited<ReturnType<typeof verifyStaffIdentityRequest>> | undefined;
     if (surface === 'staff') {
-      staffAuth = await verifyStaffIdentityRequest(req.headers, {
+      staffAuth = await verifyBoundStaffRequest(req.headers, outletSlug, {
         outletId: coreOutletId,
         serviceInstanceId,
       });
@@ -116,7 +130,7 @@ export async function handleSnapshotPost(req: Request): Promise<Response> {
     let staffAuth: Awaited<ReturnType<typeof verifyStaffIdentityRequest>> | undefined;
     if (surface === 'staff') {
       const allowedRoles = getAllowedRolesForStaffCommand(command);
-      staffAuth = await verifyStaffIdentityRequest(req.headers, {
+      staffAuth = await verifyBoundStaffRequest(req.headers, outletSlug, {
         outletId: coreOutletId,
         serviceInstanceId,
         allowedRoles,
@@ -200,6 +214,9 @@ export async function handleSnapshotPost(req: Request): Promise<Response> {
         break;
       case 'ACCEPT_ORDER_REQUEST':
         result = await acceptOrderRequestByStaff(payload as any);
+        if (staffAuth?.ok && staffAuth.mode === 'identity' && result.state === 'ACCEPTED' && typeof result.orderId === 'string') {
+          await publishOrderNotice(result.orderId);
+        }
         break;
       case 'REJECT_ORDER_REQUEST':
         result = await rejectOrderRequestByStaff(payload as any);
