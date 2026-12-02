@@ -431,6 +431,16 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
       assert.equal(dineIn?.orderMode, mode);
       await browser.completeKitchenOrderInBrowser(cafeHttp.baseUrl, kitchenFixture, dineIn.id, mode);
       assert.equal(sql.prepare('SELECT fulfillment_status AS status FROM order_item_units WHERE id = ?').get(dineIn.id).status, 'DELIVERED');
+
+      const cashierFixture = { ...kitchenFixture, token: budiJwt };
+      const expireQuote = id => {
+        assert.equal(sql.prepare('UPDATE quotes SET expires_at = 0 WHERE id = ?').run(id).changes, 1);
+      };
+      await browser.recoverCashierOrderInBrowser(cafeHttp.baseUrl, cashierFixture, targetItem.name, expireQuote);
+      const requests = sql.prepare('SELECT state, accepted_order_id FROM order_requests WHERE customer_name = ?').all('Kasir pemulihan E2E');
+      assert.equal(requests.length, 1, 'Retry must leave exactly one cashier order request');
+      assert.equal(requests[0].state, 'ACCEPTED');
+      assert.ok(sql.prepare('SELECT id FROM orders WHERE id = ?').get(requests[0].accepted_order_id));
     }
 
     // STEP 12: Cross-outlet and cross-service denial (HTTP 403)

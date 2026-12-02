@@ -109,6 +109,13 @@ function readOrderMode(value: unknown): OrderMode | undefined {
   if (value === 'TAKEAWAY' || value === 'DINE_IN') return value;
 }
 
+export class CafeCommandError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+    this.name = 'CafeCommandError';
+  }
+}
+
 export function createCafeApiClient(options: CafeApiClientOptions) {
   const fetchFn = options.fetchImpl ?? fetch;
   const endpoint = new URL('/api/v1/snapshot', options.apiBaseUrl);
@@ -249,7 +256,8 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
     });
     if (!res.ok) {
       const err = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
-      throw new Error(err?.error?.message || `${err?.error?.code || 'COMMAND_FAILED'} (HTTP ${res.status})`);
+      const code = err?.error?.code;
+      throw new CafeCommandError(err?.error?.message || `${code || 'COMMAND_FAILED'} (HTTP ${res.status})`, res.status, code);
     }
     const json = (await res.json()) as { data: { result: T; snapshot: Record<string, unknown> } };
     if (!json.data || typeof json.data.result !== 'object' || json.data.result === null) {

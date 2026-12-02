@@ -210,7 +210,16 @@ export async function handleSnapshotPost(req: Request): Promise<Response> {
         result = await createQuoteForCart({ ...(payload as any), source: surface });
         break;
       case 'SUBMIT_ORDER_REQUEST':
-        result = await submitCustomerOrderRequest(payload as any);
+        try {
+          result = await submitCustomerOrderRequest(payload as any);
+        } catch (error) {
+          // The transaction checks committed idempotency before testing the quote's deadline.
+          // Map the legacy domain error here so the published demo bundle can stay byte-identical.
+          if (error instanceof Error && error.message === 'Masa berlaku quote harga telah habis. Silakan konfirmasi harga terbaru.') {
+            throw new CapabilityError('QUOTE_EXPIRED', 'Harga pesanan kedaluwarsa. Buat pesanan lagi untuk memakai harga terbaru.', 409);
+          }
+          throw error;
+        }
         break;
       case 'ACCEPT_ORDER_REQUEST':
         result = await acceptOrderRequestByStaff(payload as any);
