@@ -155,7 +155,7 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
     );
     assert.equal(wrongAudience.ok, false);
     if (!wrongAudience.ok) assert.equal(wrongAudience.code, 'AUTH_TOKEN_INVALID');
-    assert.equal(lastIntrospectPayload, null);
+    assert.equal(introspectPayloads.length, 0);
 
     const allowed = await verifyStaffIdentityRequest(headers, {
       allowedRoles: getAllowedRolesForStaffCommand('RECORD_PAYMENT'),
