@@ -127,7 +127,7 @@ Halaman `/staff/<tenant>/<outlet>` pada runtime produksi menautkan kasir ke
 Portal yang sama dengan situs landing. Issuer Identity resmi memilih Portal
 produksi atau staging yang sesuai. Untuk Portal pada domain lain, atur
 `TAMPILOKA_PORTAL_ORIGIN` ke origin HTTPS yang sama dengan tautan pada landing.
-Staf memilih outlet dari akses yang diberikan oleh Identity setelah masuk.
+Portal memakai akses outlet yang diberikan oleh Identity setelah staf masuk.
 
 Untuk memakai metadata dan modul dari proyek hasil `tampiloka new-cafe`, jalankan
 `pnpm new-cafe --slug <slug> --config <folder-proyek>/config/cafe.json` di repo ini.

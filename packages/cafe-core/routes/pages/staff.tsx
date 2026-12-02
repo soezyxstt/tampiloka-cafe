@@ -16,7 +16,7 @@ export default async function StaffOutletPage({ params }: { params: Promise<{ te
       <AttendanceLink tenant={tenantSlug} outlet={outletSlug} />
       {portal ? <main className="mx-auto max-w-lg px-4 py-10">
         <h1 className="mb-3 text-2xl font-semibold">{cafeConfig.venue.name}</h1>
-        <p className="mb-4">Masuk ke Portal Tampiloka, lalu pilih outlet ini dari daftar yang tersedia untuk akun Anda.</p>
+        <p className="mb-4">Masuk ke Portal Tampiloka dengan akun yang memiliki akses ke outlet ini.</p>
         <a className="underline" href={portal} referrerPolicy="no-referrer">Buka kasir di Portal Tampiloka</a>
       </main> : <SetupRequired />}
     </>;
