@@ -7,7 +7,7 @@ import { businessDate } from './service.ts';
 
 type Database = typeof db;
 const json = (body: object, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
-export async function readAttendance(request: Request, deps: { database: Database; principal: AttendancePrincipal; policy: OutletPolicy; biometricAvailable: boolean; member?: (tenant: string, outlet: string, staff: string) => Promise<boolean>; evidenceLinks?: EvidenceLinks }) {
+export async function readAttendance(request: Request, deps: { database: Database; principal: AttendancePrincipal; policy: OutletPolicy; biometricAvailable: boolean; member?: (tenant: string, outlet: string, staff: string) => Promise<boolean>; evidenceLinks?: EvidenceLinks; reviewerEvidenceOnly?: boolean }) {
   const { database, principal, policy } = deps;
   const q = new URL(request.url).searchParams, resource = q.get('resource'), outlet = q.get('outletId') || '';
   const supervisor = principal.supervisorOutletIds.includes(outlet), employee = principal.outletIds.includes(outlet);
@@ -19,7 +19,9 @@ export async function readAttendance(request: Request, deps: { database: Databas
   const scope = and(eq(attendanceEvents.tenantId, principal.tenantId), eq(attendanceEvents.outletId, outlet), staff ? eq(attendanceEvents.staffId, staff) : undefined);
   const render = async (event: typeof attendanceEvents.$inferSelect) => {
     const corrections = await database.select().from(attendanceCorrections).where(and(eq(attendanceCorrections.tenantId, principal.tenantId), eq(attendanceCorrections.outletId, outlet), eq(attendanceCorrections.eventId, event.id))).orderBy(desc(attendanceCorrections.sequence)).limit(51);
-    const [evidence] = await database.select().from(attendanceEvidence).where(and(eq(attendanceEvidence.id, event.evidenceKey), eq(attendanceEvidence.tenantId, principal.tenantId), eq(attendanceEvidence.outletId, outlet), eq(attendanceEvidence.claimedEventId, event.id)));
+    const [evidence] = !deps.reviewerEvidenceOnly || resource === 'review'
+      ? await database.select().from(attendanceEvidence).where(and(eq(attendanceEvidence.id, event.evidenceKey), eq(attendanceEvidence.tenantId, principal.tenantId), eq(attendanceEvidence.outletId, outlet), eq(attendanceEvidence.claimedEventId, event.id)))
+      : [];
     const readUrl = evidence?.state === 'ready' && evidence.sha256 && evidence.expiresAt > new Date()
       ? deps.evidenceLinks?.issue(principal, outlet, evidence.id)
         ?? `?${new URLSearchParams({ resource: 'evidence', outletId: outlet, id: evidence.id })}`

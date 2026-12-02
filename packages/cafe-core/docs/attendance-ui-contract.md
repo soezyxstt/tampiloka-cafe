@@ -10,7 +10,7 @@ Authenticated GET requests use `outletId` and `resource` query parameters:
 - `history`: own events only; accepts `limit` (1–50, default 20) and opaque `cursor`.
 - `review`: supervisor only, scoped to the authorized outlet; accepts the same pagination and optional `staffId`. A staff filter requires a trusted host membership adapter and is denied if membership cannot be established.
 
-Only `review` events include the submitted location as `{ latitude, longitude, accuracyMeters }` under `location`.
+Only `review` events include the submitted location as `{ latitude, longitude, accuracyMeters }` under `location`. With Cafe Identity, only authorized owner/admin review responses include photo links. Employee history and status return `evidence: null` and still include the recorded events and operation receipt.
 
 Lists return `{ events, nextCursor }` ordered by original occurrence time descending, then event ID descending. Each event includes immutable original time, business date, shift and ID. `effectiveAt` reflects the latest correction. Evidence is either null or an authenticated relative `readUrl`. For Cafe with Tampiloka Identity, keep its query parameters intact and fetch with the same Bearer identity, then render the fetched blob. These links expire after 60 seconds and storage objects may expire sooner. Refresh the report for a fresh link. Pagination reflects current records.
 
@@ -22,6 +22,7 @@ Response shapes (all fields present):
 type Event = { id: string; staffId: string; kind: string; occurredAt: string; businessDate: string; shiftId: string; sequence: number; effectiveAt: string; corrections: { id: string; supervisorId: string; reason: string; correctedAt: string; recordedAt: string; sequence: number }[]; correctionsTruncated: boolean; evidence: { readUrl: string } | null };
 type Status = { serverTime: string; businessDate: string; policy: { timezone: string; businessCutoff: string; maxAccuracyMeters: number; maxLocationAgeMs: number; requireFace: boolean; requireLiveness: boolean }; capabilities: { capture: boolean; review: boolean }; current: Event | null; operation: Event | null };
 type Page = { events: Event[]; nextCursor: string | null };
+type ReviewEvent = Event & { location: { latitude: number; longitude: number; accuracyMeters: number } };
 ```
 
 Corrections are newest first, limited to 50 per event, with `correctionsTruncated` indicating older entries. `current.kind === 'IN'` indicates an open shift; corrections change effective time, not shift transitions. Evidence `readUrl` is relative to the mounted API URL.

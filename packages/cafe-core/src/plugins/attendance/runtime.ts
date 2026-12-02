@@ -33,6 +33,7 @@ export interface AttendanceRuntimeOptions {
   databaseKind?: 'pglite' | 'postgresql';
   resolveOutlet?: AttendanceOutletResolver;
   evidenceLinks?: EvidenceLinks;
+  reviewerEvidenceOnly?: boolean;
   retentionScope?: { tenantId: string; outletId: string };
 }
 
@@ -91,6 +92,9 @@ export function createAttendanceRuntime(options: AttendanceRuntimeOptions) {
         const outlet = url.searchParams.get('outletId') || '';
         if (url.searchParams.get('resource') === 'evidence') {
           if (!principal.outletIds.includes(outlet) && !principal.supervisorOutletIds.includes(outlet)) return json({ error: 'FORBIDDEN' }, 403);
+          if (request.method === 'GET' && options.reviewerEvidenceOnly && !principal.supervisorOutletIds.includes(outlet)) {
+            return json({ error: 'FORBIDDEN' }, 403);
+          }
           const policy = await options.policy(principal.tenantId, outlet, principal);
           if (!policy || policy.tenantId !== principal.tenantId || policy.outletId !== outlet) return json({ error: 'FORBIDDEN' }, 403);
           if (request.method === 'POST') {
@@ -126,7 +130,7 @@ export function createAttendanceRuntime(options: AttendanceRuntimeOptions) {
         if (request.method === 'GET') {
           const policy = await options.policy(principal.tenantId, outlet, principal);
           if (!policy) return json({ error: 'FORBIDDEN' }, 403);
-          return await readAttendance(request, { database, principal, policy, biometricAvailable: !!options.biometric, member: options.member, evidenceLinks: options.evidenceLinks });
+          return await readAttendance(request, { database, principal, policy, biometricAvailable: !!options.biometric, member: options.member, evidenceLinks: options.evidenceLinks, reviewerEvidenceOnly: options.reviewerEvidenceOnly });
         }
         if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
         const body = await bounded(request, 16384);

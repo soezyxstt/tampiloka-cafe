@@ -127,9 +127,16 @@ test('Core-gated attendance records server time and gives owner/admin expiring e
     assert.deepEqual(report.events[1].location, { latitude: -6, longitude: 107, accuracyMeters: 5 });
     const myHistory = await (await call('?resource=history&outletId=outlet', employee)).json();
     assert.ok(myHistory.events.every((event: object) => !Object.hasOwn(event, 'location')));
-    const myStatus = await (await call('?resource=status&outletId=outlet', employee)).json();
+    assert.deepEqual(myHistory.events.map((event: { evidence: unknown }) => event.evidence), [null, null]);
+    const myStatus = await (await call(`?resource=status&outletId=outlet&idempotencyKey=test-attendance-IN&pendingEvidenceKey=${first}`, employee)).json();
     assert.equal(Object.hasOwn(myStatus.current, 'location'), false);
+    assert.equal(myStatus.pendingOwned, true);
+    assert.equal(myStatus.current.evidence, null);
+    assert.equal(myStatus.operation.id, checkedIn.id);
+    assert.equal(myStatus.operation.evidence, null);
     const proofUrl = report.events[1].evidence.readUrl;
+    assert.equal((await call(`${evidenceUrl}&id=${first}`, employee)).status, 403);
+    assert.equal((await call(proofUrl, employee)).status, 403);
     assert.equal((await call(`${evidenceUrl}&id=${first}`, owner)).status, 404);
     assert.equal((await call(proofUrl, admin)).status, 404, 'proof belongs to its original principal');
     const adminProof = (await (await call(reviewUrl, admin)).json()).events[1].evidence.readUrl;

@@ -8,6 +8,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { pushSchema } from 'drizzle-kit/api';
 import { drizzle } from 'drizzle-orm/pglite';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { createEvidenceLinks } from './evidence-links.ts';
 import { createIdentityAttendanceRuntime } from './identity-runtime.ts';
 import * as schema from './schema.ts';
 import { createLocalEvidenceStore } from './storage/index.mjs';
@@ -66,7 +67,8 @@ test('uses built Core Phase 2 introspection for real outlet entitlements, geofen
         fetchImpl: ((input: RequestInfo | URL, init?: RequestInit) => core.request(input, init)) as typeof fetch },
       tenantSlug: 'tenant', outletSlug: outletId, timezone: 'Asia/Jakarta', businessCutoff: '00:00',
       maxAccuracyMeters: 40, maxLocationAgeMs: 60_000,
-      runtime: { database: database as never, databaseKind: 'pglite', store, allowedOrigins: [origin] },
+      runtime: { database: database as never, databaseKind: 'pglite', store, allowedOrigins: [origin],
+        evidenceLinks: createEvidenceLinks('phase2-integration-evidence-key-32-bytes') },
     });
     const entitled = createRuntime('entitled');
     const denied = createRuntime('denied');
@@ -90,6 +92,8 @@ test('uses built Core Phase 2 introspection for real outlet entitlements, geofen
       assert.deepEqual(events[0].location, { latitude: -6, longitude: 107, accuracyMeters: 3 });
     }
     assert.equal((await get(entitled, 'foreign', review)).status, 403);
+    assert.equal((await get(entitled, 'foreign', 'resource=evidence&outletId=entitled&id=own-event')).status, 403);
+    assert.equal((await get(entitled, 'owner', 'resource=evidence&outletId=denied&id=different-outlet')).status, 403);
     await identity.execute("UPDATE memberships SET status='suspended' WHERE user_id='admin'");
     assert.equal((await get(entitled, 'admin', review)).status, 403);
   } finally {

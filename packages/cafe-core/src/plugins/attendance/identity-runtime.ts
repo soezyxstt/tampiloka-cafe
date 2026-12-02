@@ -6,6 +6,7 @@ import {
   type TampilokaIdentityConfig,
 } from '../../auth/tampiloka-identity.ts';
 import type { AttendancePrincipal, OutletPolicy } from './contracts.ts';
+import type { EvidenceLinks } from './evidence-links.ts';
 import { createAttendanceRuntime, type AttendanceRuntimeOptions } from './runtime.ts';
 import { AttendanceError } from './service.ts';
 
@@ -32,7 +33,7 @@ export function createIdentityAttendanceRuntime(options: {
   businessCutoff: string;
   maxAccuracyMeters: number;
   maxLocationAgeMs: number;
-  runtime: Pick<AttendanceRuntimeOptions, 'database' | 'databaseKind' | 'store' | 'allowedOrigins' | 'evidenceLinks'>;
+  runtime: Pick<AttendanceRuntimeOptions, 'database' | 'databaseKind' | 'store' | 'allowedOrigins'> & { evidenceLinks: EvidenceLinks };
 }) {
   const { organizationId: tenantId, coreOutletId: outletId, serviceInstanceId } = options.identity;
   const issuer = new URL(options.identity.identityBaseUrl);
@@ -53,6 +54,7 @@ export function createIdentityAttendanceRuntime(options: {
   return createAttendanceRuntime({
     ...options.runtime,
     allowCrossSiteBearer: true,
+    reviewerEvidenceOnly: true,
     retentionScope: { tenantId, outletId },
     principal: {
       async authenticate(request) {
