@@ -110,7 +110,7 @@ export function createAttendanceRuntime(options: AttendanceRuntimeOptions) {
                   createdAt: new Date(uploaded.createdAt), expiresAt: new Date(uploaded.expiresAt),
                 }).where(and(eq(attendanceEvidence.id, id), eq(attendanceEvidence.state, 'pending'))).returning({ id: attendanceEvidence.id });
                 if (!completed) throw new Error('RESERVATION_CANCELLED');
-                if (uploaded.sha256) {
+                if (uploaded.sha256 !== undefined) {
                   await tx.insert(attendanceEvidenceIntegrity).values({ evidenceId: id, sha256: uploaded.sha256 });
                 }
               });
