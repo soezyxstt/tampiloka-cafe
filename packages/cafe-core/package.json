@@ -15,7 +15,7 @@
     "demo": "node scripts/run-demo.mjs",
     "cafe": "node scripts/cafe.mjs",
     "typecheck": "tsc --noEmit",
-    "test:config": "node --test scripts/cafe-config.test.mjs",
+    "test:config": "node --experimental-strip-types --test scripts/cafe-config.test.mjs src/config/staff-portal.test.ts",
     "test:media": "node --test src/media/media.test.mjs src/db/provider.test.mjs",
     "test:domain": "node --experimental-strip-types --test src/domain/rules.test.ts src/domain/capabilities.test.ts src/domain/order-billing.test.ts lib/reporting.test.ts",
     "test:identity": "node --experimental-strip-types --test src/auth/tampiloka-identity.test.ts",
