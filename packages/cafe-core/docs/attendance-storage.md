@@ -17,7 +17,7 @@ const image = await store.read(scope, ref); // { bytes, contentType }; stream on
 await store.delete(scope, ref); // retention job or authorized deletion
 ```
 
-`put` returns `{ id, contentType, size, sha256, createdAt, expiresAt }`. The runtime persists the normalized image checksum and compares it with the actual bytes before serving evidence. Existing records without a checksum retain their attendance metadata and expiry schedule. Their images are unavailable in reports because their integrity was not established at capture. `read` and `delete` derive the key from the trusted scope and random ID. Reads fail at expiry and physical deletion is handled by the retention job. Do not log image bytes, authorization headers, credentials, or provider error bodies.
+`put` returns `{ id, contentType, size, sha256, createdAt, expiresAt }`, with a 64-character lowercase hexadecimal SHA-256 digest of the normalized bytes. The runtime rejects new uploads with a missing or malformed digest and attempts to remove their objects. Failed removals enter the retention retry queue. It commits the digest and marks the evidence ready in one transaction, then compares the digest with the actual bytes before serving evidence. Existing records without a checksum retain their attendance metadata and expiry schedule. Their images are unavailable in reports because their integrity was not established at capture. `read` and `delete` derive the key from the trusted scope and random ID. Reads fail at expiry and physical deletion is handled by the retention job. Do not log image bytes, authorization headers, credentials, or provider error bodies.
 
 ## Configuration and operations
 

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import sharp from 'sharp';
 import * as schema from './schema.ts';
 import { attendanceEvidenceIntegrity } from './evidence-integrity-schema.ts';
 import { createAttendanceRuntime } from './runtime.ts';
-import { createLocalEvidenceStore } from './storage/index.mjs';
+import { createLocalEvidenceStore, type EvidenceStore } from './storage/index.mjs';
 
 test('private attendance lifecycle and security', async () => {
  const dir = await mkdtemp(join(tmpdir(), 'attendance-')); const client = new PGlite();
@@ -47,6 +48,59 @@ test('private attendance lifecycle and security', async () => {
  } finally { await client.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('custom stores cannot complete an upload with a missing or malformed checksum', async () => {
+ const client = new PGlite();
+ try {
+  const database = drizzle(client, { schema });
+  await (await pushSchema({ ...schema, attendanceEvidenceIntegrity }, drizzle(client))).apply();
+  const objects = new Set<string>();
+  let digest: string | undefined;
+  let reservedId = '';
+  const store: EvidenceStore = {
+   async put(_scope, _bytes, id) {
+    assert.ok(id);
+    reservedId = id;
+    objects.add(id);
+    // Exercise nonconforming JavaScript adapters at the runtime boundary.
+    return {
+     id, contentType: 'image/png', size: 5,
+     ...(digest === undefined ? {} : { sha256: digest }),
+     createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    } as Awaited<ReturnType<EvidenceStore['put']>>;
+   },
+   async delete(scope, ref) {
+    assert.deepEqual(scope, { tenantId: 'tenant', outletId: 'outlet', employeeId: 'staff' });
+    objects.delete(ref.id);
+   },
+   async read() { throw Error('unused'); },
+  };
+  const runtime = createAttendanceRuntime({
+   database: database as never, databaseKind: 'pglite', store, allowedOrigins: ['https://cafe.test'],
+   principal: { authenticate: async () => ({ tenantId: 'tenant', staffId: 'staff', outletIds: ['outlet'], supervisorOutletIds: [] }) },
+   policy: async (tenantId, outletId) => ({ tenantId, outletId, latitude: 0, longitude: 0, radiusMeters: 100, maxAccuracyMeters: 30, maxLocationAgeMs: 60000, timezone: 'UTC', businessCutoff: '04:00', requireFace: false, requireLiveness: false }),
+  });
+  const post = (query: string, body: string) => runtime.handle(new Request(`https://cafe.test/api/attendance${query}`, { method: 'POST', headers: { origin: 'https://cafe.test' }, body }));
+  for (const rejected of [undefined, 'malformed']) {
+   digest = rejected;
+   const upload = await post('?resource=evidence&outletId=outlet', 'image');
+   assert.equal(upload.status, 422);
+   assert.deepEqual(await upload.json(), { error: 'UPLOAD_FAILED' });
+   assert.equal(objects.size, 0);
+   const record = await post('', JSON.stringify({
+    action: 'record', outletId: 'outlet', kind: 'IN', evidenceKey: reservedId, idempotencyKey: 'missingdigest0001',
+    location: { latitude: 0, longitude: 0, accuracyMeters: 5, capturedAt: new Date().toISOString() },
+   }));
+   assert.equal(record.status, 422);
+   assert.equal((await record.json()).error, 'INVALID_EVIDENCE');
+  }
+  const reservations = await database.select().from(schema.attendanceEvidence);
+  assert.equal(reservations.length, 2);
+  assert.ok(reservations.every(row => row.state === 'deleted' && row.claimedEventId === null));
+  assert.deepEqual(await database.select().from(attendanceEvidenceIntegrity), []);
+  assert.deepEqual(await database.select().from(schema.attendanceEvents), []);
+ } finally { await client.close(); }
+});
+
 test('retention reconciles a late upload and retries tombstones after interrupted completion', async () => {
  const client = new PGlite();
  try {
@@ -56,7 +110,7 @@ test('retention reconciles a late upload and retries tombstones after interrupte
   const entered = new Promise<void>(resolve => { started = resolve; });
   const objects = new Set<string>(); let failDelete = false;
   const store = {
-   async put(_scope: unknown, _bytes: unknown, id: string) { started(); await waiting; objects.add(id); return { id, contentType: 'image/png' as const, size: 1, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; },
+   async put(_scope: unknown, bytes: Uint8Array, id: string) { started(); await waiting; objects.add(id); return { id, contentType: 'image/png' as const, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; },
    async delete(_scope: unknown, ref: { id: string }) { if (failDelete) throw Error('offline'); objects.delete(ref.id); },
    async read() { throw Error('unused'); },
   };
@@ -78,9 +132,9 @@ test('retention reconciles a late upload and retries tombstones after interrupte
   // A write arriving after even the last successful deletion is removed on the next run.
   objects.add(pending.id); await runtime.retain(new Date(Date.now() + 180000)); assert.equal(objects.has(pending.id), false);
   // A failed checksum insert rolls back completion even when storage cleanup fails.
-  const failingRuntime = createAttendanceRuntime({ database: database as never, databaseKind: 'pglite', store: { ...store, async put(_scope, _bytes, id) { objects.add(id!); return { id: id!, contentType: 'image/png', size: 1, sha256: 'invalid', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() }; } }, allowedOrigins: ['https://cafe.test'], principal: { authenticate: async () => ({ tenantId: 'tenant', staffId: 'staff', outletIds: ['outlet'], supervisorOutletIds: [] }) }, policy: async (tenantId, outletId) => ({ tenantId, outletId, latitude: 0, longitude: 0, radiusMeters: 100, maxAccuracyMeters: 30, maxLocationAgeMs: 60000, timezone: 'UTC', businessCutoff: '04:00', requireFace: false, requireLiveness: false }) });
+  await client.exec('ALTER TABLE attendance_evidence_integrity ADD CONSTRAINT reject_test_digest CHECK (false)');
   failDelete = true;
-  const failed = await failingRuntime.handle(new Request('https://cafe.test/api/attendance?resource=evidence&outletId=outlet', { method: 'POST', headers: { origin: 'https://cafe.test' }, body: 'image' }));
+  const failed = await runtime.handle(new Request('https://cafe.test/api/attendance?resource=evidence&outletId=outlet', { method: 'POST', headers: { origin: 'https://cafe.test' }, body: 'image' }));
   assert.equal(failed.status, 422); assert.equal(objects.size, 1);
   assert.equal((await database.select().from(attendanceEvidenceIntegrity)).length, 0);
   const [retryable] = (await database.select().from(schema.attendanceEvidence)).filter(row => row.id !== pending.id);

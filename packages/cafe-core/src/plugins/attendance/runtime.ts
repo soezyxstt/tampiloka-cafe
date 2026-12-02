@@ -105,14 +105,16 @@ export function createAttendanceRuntime(options: AttendanceRuntimeOptions) {
             try {
               const uploaded = await store.put({ tenantId: principal.tenantId, outletId: outlet, employeeId: principal.staffId }, bytes, id);
               await database.transaction(async tx => {
+                const { sha256 } = uploaded;
+                if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+                  throw new Error('INVALID_EVIDENCE_DIGEST');
+                }
                 const [completed] = await tx.update(attendanceEvidence).set({
                   state: 'ready', contentType: uploaded.contentType, size: uploaded.size,
                   createdAt: new Date(uploaded.createdAt), expiresAt: new Date(uploaded.expiresAt),
                 }).where(and(eq(attendanceEvidence.id, id), eq(attendanceEvidence.state, 'pending'))).returning({ id: attendanceEvidence.id });
                 if (!completed) throw new Error('RESERVATION_CANCELLED');
-                if (uploaded.sha256 !== undefined) {
-                  await tx.insert(attendanceEvidenceIntegrity).values({ evidenceId: id, sha256: uploaded.sha256 });
-                }
+                await tx.insert(attendanceEvidenceIntegrity).values({ evidenceId: id, sha256 });
               });
               return json({ evidenceKey: id }, 201);
             }
