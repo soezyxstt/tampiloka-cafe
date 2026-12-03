@@ -2,7 +2,7 @@ import { cafeConfig, hasStaffModules, isModuleEnabled } from '@tampiloka/cafe-co
 import { getStaffPortalUrl } from '@tampiloka/cafe-core/src/config/staff-portal.ts';
 import { verifyWorkerDatabaseOwner, withWorkerDatabase } from '@tampiloka/cafe-core/src/db/workers.ts';
 import { GET as readiness } from '@tampiloka/cafe-core/routes/api/deployment.ts';
-import { GET as readMedia, POST as uploadMedia, DELETE as deleteMedia } from '@tampiloka/cafe-core/routes/api/media.ts';
+import { workerMediaHandlers } from '@tampiloka/cafe-core/routes/api/media.ts';
 import { POST as createQuote } from '@tampiloka/cafe-core/routes/api/quotes.ts';
 import { POST as submitOrder } from '@tampiloka/cafe-core/routes/api/order-requests.ts';
 import { POST as paymentWebhook } from '@tampiloka/cafe-core/routes/api/webhooks-payment.ts';
@@ -13,7 +13,7 @@ type Handler = (request: Request) => Promise<Response>;
 const api: Record<string, Partial<Record<string, Handler>>> = {
   '/api/v1/deployment': { GET: workerReadiness },
   '/api/v1/snapshot': { GET: handleSnapshotGet, POST: handleSnapshotPost },
-  '/api/v1/media': { GET: readMedia, POST: uploadMedia, DELETE: deleteMedia },
+  '/api/v1/media': workerMediaHandlers,
   '/api/v1/quotes': { POST: createQuote },
   '/api/v1/order-requests': { POST: submitOrder },
 };
@@ -46,7 +46,7 @@ async function menu(request: Request, tableToken?: string) {
   return page(cafeConfig.venue.name, `<ul>${data.catalog.map(item => `<li>${escape(item.name)} · ${escape(price.format(item.minPriceIdr))}${item.isAvailable ? '' : ' · Habis'}</li>`).join('')}</ul>`);
 }
 
-export default {
+export const cafeBackend = {
   async fetch(request: Request, env: { CAFE_ASSETS?: { fetch(request: Request): Promise<Response> } }): Promise<Response> {
     const { pathname } = new URL(request.url);
     const path = pathname.replace(/\/$/, '') || '/';

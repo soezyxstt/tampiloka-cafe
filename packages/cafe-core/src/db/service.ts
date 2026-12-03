@@ -146,21 +146,37 @@ async function unitStockRequirements(tx: CafeTransaction, unit: typeof orderItem
 }
 
 async function releaseSettledPrepayUnits(tx: CafeTransaction, bill: typeof bills.$inferSelect, actorName: string) {
-  const billAllocations = await tx.select().from(billUnitAllocations).where(and(eq(billUnitAllocations.billId, bill.id), eq(billUnitAllocations.active, true)));
-  if (!billAllocations.length) return;
-  const allocatedUnits = await tx.select().from(orderItemUnits).where(inArray(orderItemUnits.id, billAllocations.map(allocation => allocation.orderUnitId)));
   // A merged bill can contain multiple original promotion/funding groups. Each
   // group must inspect every active allocation, including siblings split off earlier.
-  const releaseUnits: (typeof orderItemUnits.$inferSelect)[] = [];
-  for (const fundingGroupId of new Set(allocatedUnits.map(unit => unit.fundingGroupId))) {
-    const groupUnits = await tx.select().from(orderItemUnits).where(eq(orderItemUnits.fundingGroupId, fundingGroupId));
-    const allocations = await tx.select().from(billUnitAllocations).where(and(inArray(billUnitAllocations.orderUnitId, groupUnits.map(unit => unit.id)), eq(billUnitAllocations.active, true)));
-    const billIds = [...new Set(allocations.map(allocation => allocation.billId))];
-    if (!billIds.length) continue;
-    const groupBills = await tx.select().from(bills).where(inArray(bills.id, billIds));
-    if (!canReleasePromoGroupToKitchen({ paymentPolicy: 'PREPAY', groupBills: groupBills.map(entry => ({ billId: entry.id, paymentState: entry.paymentState, lifecycle: entry.lifecycle })) })) continue;
-    releaseUnits.push(...groupUnits.filter(unit => unit.fulfillmentStatus === 'HELD_FOR_PAYMENT'));
+  const activeAllocation = and(eq(billUnitAllocations.orderUnitId, orderItemUnits.id), eq(billUnitAllocations.active, true));
+  const fundingGroups = tx.select({ id: orderItemUnits.fundingGroupId }).from(orderItemUnits)
+    .innerJoin(billUnitAllocations, activeAllocation)
+    .where(eq(billUnitAllocations.billId, bill.id));
+  const inFundingGroups = inArray(orderItemUnits.fundingGroupId, fundingGroups);
+  const heldUnits = await tx.select().from(orderItemUnits)
+    .where(and(inFundingGroups, eq(orderItemUnits.fulfillmentStatus, 'HELD_FOR_PAYMENT')));
+  if (!heldUnits.length) return;
+
+  const obligations = await tx.selectDistinct({
+    fundingGroupId: orderItemUnits.fundingGroupId,
+    billId: bills.id,
+    paymentState: bills.paymentState,
+    lifecycle: bills.lifecycle,
+  }).from(orderItemUnits)
+    .innerJoin(billUnitAllocations, activeAllocation)
+    .innerJoin(bills, eq(bills.id, billUnitAllocations.billId))
+    .where(inFundingGroups);
+  const billsByGroup = new Map<string, typeof obligations>();
+  for (const obligation of obligations) {
+    const groupBills = billsByGroup.get(obligation.fundingGroupId) ?? [];
+    groupBills.push(obligation);
+    billsByGroup.set(obligation.fundingGroupId, groupBills);
   }
+  const releasableGroups = new Set<string>();
+  for (const [groupId, groupBills] of billsByGroup) {
+    if (canReleasePromoGroupToKitchen({ paymentPolicy: 'PREPAY', groupBills })) releasableGroups.add(groupId);
+  }
+  const releaseUnits = heldUnits.filter(unit => releasableGroups.has(unit.fundingGroupId));
   if (!releaseUnits.length) return;
 
   const lineIds = [...new Set(releaseUnits.map(unit => unit.orderLineId))];

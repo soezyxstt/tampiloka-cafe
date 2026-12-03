@@ -1,7 +1,7 @@
 {
   "$schema": "../../packages/cafe-core/node_modules/wrangler/config-schema.json",
   "name": "tampiloka-cafe-pos-local",
-  "main": "worker/index.ts",
+  "main": "worker/entry.mjs",
   "compatibility_date": "2026-12-03",
   "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": false,

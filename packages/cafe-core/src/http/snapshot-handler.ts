@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getStaticCatalogSnapshot, isStaticCatalogMode } from '../catalog/static-catalog.ts';
 import { cafeConfig, hasStaffModules, isModuleEnabled } from '../config/cafe.ts';
 import { assertCommandAllowed, CapabilityError } from '../domain/capabilities.ts';
-import { assertTransactionRuntime } from '../db/runtime.ts';
+import { assertTransactionRuntime, assertValidOutlet } from '../db/runtime.ts';
 import { verifyStaffIdentityRequest } from '../auth/tampiloka-identity.ts';
 import {
   assertStaffCommandAuthorized,
@@ -104,8 +104,12 @@ export async function handleSnapshotPost(req: Request): Promise<Response> {
     const command = body.command;
     let payload = body.payload as Record<string, any>;
     const surface = body.surface === 'staff' ? 'staff' : 'customer';
-    const outletSlug =
-      typeof payload.outletSlug === 'string' ? payload.outletSlug : cafeConfig.venue.outletSlug;
+    const outletSlug: unknown =
+      payload.outletSlug === undefined ? cafeConfig.venue.outletSlug : payload.outletSlug;
+    if (typeof outletSlug !== 'string') {
+      throw new CapabilityError('INVALID_REQUEST', 'Slug outlet harus berupa teks.', 400);
+    }
+    assertValidOutlet(outletSlug, cafeConfig.venue.outletSlug);
     const coreOutletId =
       req.headers.get('x-tampiloka-outlet-id') ||
       (typeof payload.coreOutletId === 'string' ? payload.coreOutletId : undefined);
