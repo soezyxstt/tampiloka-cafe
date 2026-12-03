@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { db } from './index.ts';
+import { db } from '#cafe-database';
 import { samplePhotos } from './sample-photos.ts';
 import {
   users,

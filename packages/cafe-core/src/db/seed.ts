@@ -1,4 +1,4 @@
-import { db } from './index.ts';
+import { db } from '#cafe-database';
 import {
   tenants,
   outlets,
@@ -94,7 +94,7 @@ async function seedIfNeeded(): Promise<void> {
   }
 }
 
-async function seedDemoData(db: Pick<typeof import('./index.ts').db, 'insert' | 'update'>, level: DemoSeedLevel): Promise<void> {
+async function seedDemoData(db: Pick<typeof import('#cafe-database').db, 'insert' | 'update'>, level: DemoSeedLevel): Promise<void> {
   try {
     const now = new Date();
     const inOneHour = new Date(now.getTime() + 60 * 60 * 1000);

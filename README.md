@@ -131,3 +131,25 @@ Portal memakai akses outlet yang diberikan oleh Identity setelah staf masuk.
 
 Untuk memakai metadata dan modul dari proyek hasil `tampiloka new-cafe`, jalankan
 `pnpm new-cafe --slug <slug> --config <folder-proyek>/config/cafe.json` di repo ini.
+
+### Backend POS Workers untuk staging
+
+CLI Tampiloka dapat membangun `apps/starter/worker/index.ts` dari commit Cafe
+melalui `--cafe-runtime workers`. Jalur ini menggunakan Turso lewat HTTPS dan
+bucket R2 privat lewat API S3, dengan koneksi dari Worker landing melalui
+`CAFE_BACKEND`. CLI menyiapkan katalog dan memverifikasi marker proyek,
+organisasi, layanan, outlet, dan skema sebelum menerbitkan Worker. Endpoint
+`/api/v1/deployment` memeriksa marker yang sama dan melaporkan rilis yang
+ditanam saat build.
+
+Kasir menggunakan Portal Tampiloka dan API snapshot staf yang sama. Rute
+`/menu` dan rute QR meja menyajikan katalog baca-saja. Attendance masih
+memerlukan jalur PostgreSQL. Webhook pembayaran tetap mengikuti status
+adapter pembayaran Cafe.
+
+Periksa ukuran bundle secara lokal dengan Wrangler dari lockfile Cafe.
+
+```sh
+WRANGLER_SEND_METRICS=false pnpm --filter @tampiloka/cafe-core exec wrangler deploy \
+  --config ../../apps/starter/wrangler.pos.jsonc --minify --dry-run
+```
