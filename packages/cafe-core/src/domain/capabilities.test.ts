@@ -99,6 +99,24 @@ test('owners and managers can manage shifts and stock and inspect operational da
   }
 });
 
+test('owners and managers can reject pending requests and cancel units, but cash shift and outlet policy stay staff-gated by module', () => {
+  const modules = ['cashier', 'catalog', 'kitchen', 'tables', 'ordering', 'payments'];
+  for (const actorRole of ['OWNER', 'MANAGER']) {
+    // Supervisory reject/cancel are exempt from the operational read-only gate
+    // (command-rbac is the authoritative role matrix for these two commands).
+    assert.doesNotThrow(() => run('REJECT_ORDER_REQUEST', modules, 'staff', { actorRole }));
+    assert.doesNotThrow(() => run('CANCEL_UNIT_OR_REFUND', modules, 'staff', { actorRole }));
+    // Cash shift already passes for supervisors; outlet policy requires the staff surface.
+    assert.doesNotThrow(() => run('CASH_SHIFT_ACTION', modules, 'staff', { actorRole, action: 'OPEN_SHIFT' }));
+    assert.doesNotThrow(() => run('SETTINGS_PROMO_FEEDBACK_ACTION', modules, 'staff', { actorRole, action: 'UPDATE_OUTLET_POLICY', acceptingOrders: false }));
+    assert.throws(() => run('SETTINGS_PROMO_FEEDBACK_ACTION', modules, 'customer', { actorRole, action: 'UPDATE_OUTLET_POLICY', acceptingOrders: false }));
+    assert.throws(() => run('CASH_SHIFT_ACTION', modules, 'customer', { actorRole, action: 'OPEN_SHIFT' }));
+  }
+  // Cashier (the drawer operator) can open/close the shift and reject requests.
+  assert.doesNotThrow(() => run('CASH_SHIFT_ACTION', modules, 'staff', { actorRole: 'CASHIER', action: 'OPEN_SHIFT' }));
+  assert.doesNotThrow(() => run('REJECT_ORDER_REQUEST', modules, 'staff', { actorRole: 'CASHIER' }));
+});
+
 test('cashiers, baristas and kitchen staff can change availability only in the catalogue', () => {
   for (const actorRole of ['CASHIER', 'BAR', 'KITCHEN']) {
     run('MENU_STOCK_ACTION', ['catalog'], 'staff', { actorRole, action: 'TOGGLE_SOLD_OUT' });

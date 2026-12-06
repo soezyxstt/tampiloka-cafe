@@ -5,6 +5,9 @@ export type CafeApiCommand =
   | 'REJECT_ORDER_REQUEST'
   | 'TRANSITION_UNITS'
   | 'RECORD_PAYMENT'
+  | 'CASH_SHIFT_ACTION'
+  | 'CANCEL_UNIT_OR_REFUND'
+  | 'SETTINGS_PROMO_FEEDBACK_ACTION'
   | 'MENU_STOCK_ACTION'
   | 'SERVICE_REQUEST_ACTION'
   | 'TABLE_OR_VISIT_ACTION';
@@ -55,18 +58,130 @@ export interface CafeOrderUnit {
   orderId: string;
   itemName: string;
   variantName?: string;
+  customerName?: string;
+  tableLabel?: string;
   fulfillmentStatus: string;
   orderMode?: OrderMode;
   grossIdr: number;
 }
 
+export interface CafeBillReceipt {
+  id?: string;
+  method: string;
+  amountIdr: number;
+  refundedFromReceiptIdr?: number;
+}
+
 export interface CafeBillSummary {
   id: string;
+  /** Resolved display label: submitted customer/visit/unit name when present, never a bare placeholder for data the snapshot carries. */
   customerName?: string;
   tableCode?: string;
+  visitId?: string;
   totalIdr: number;
   balanceIdr: number;
+  verifiedReceiptsIdr: number;
+  paymentState?: string;
   lifecycle: string;
+  receipts: CafeBillReceipt[];
+}
+
+export interface CafeCashShift {
+  id: string;
+  state: string;
+  operatorName?: string;
+  businessDate?: string;
+  openingFloatIdr: number;
+  cashReceiptsIdr: number;
+  cashInIdr: number;
+  cashRefundsIdr: number;
+  cashOutIdr: number;
+  expectedCashIdr: number;
+  countedCashIdr?: number | null;
+  varianceIdr?: number | null;
+}
+
+/** Cash-shift / daily summary computed from the live staff snapshot (never from a local cache). */
+export interface CafeDailySummary {
+  /** Bills that received at least one verified receipt. */
+  paidBillsCount: number;
+  /** Net received revenue (receipts minus refunded portions). Falls back to verified receipt totals when receipt rows are absent. */
+  totalRevenueIdr: number;
+  cashRevenueIdr: number;
+  nonCashRevenueIdr: number;
+  openBillsCount: number;
+  openBillsBalanceIdr: number;
+  /** Units still needing kitchen work or payment release (HELD_FOR_PAYMENT, QUEUED, PREPARING, READY). */
+  activeKitchenUnits: number;
+}
+
+const ACTIVE_KITCHEN_STATUSES = new Set(['HELD_FOR_PAYMENT', 'QUEUED', 'PREPARING', 'READY']);
+
+/**
+ * Resolve the customer label shown on a bill. Bills carry no customer-name
+ * column of their own: the name lives on the visit, the order, each allocated
+ * unit snapshot, and in the bill's ownerLabel ("Nama (Meja)"). Prefer the most
+ * specific non-empty source; strip the table suffix from ownerLabel so the UI
+ * does not repeat it next to the table label.
+ */
+export function billCustomerLabel(input: {
+  customerName?: unknown;
+  ownerLabel?: unknown;
+  visitCustomerName?: unknown;
+  unitCustomerName?: unknown;
+}): string {
+  const clean = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+  const direct = clean(input.customerName) ?? clean(input.visitCustomerName) ?? clean(input.unitCustomerName);
+  if (direct) return direct;
+  const owner = clean(input.ownerLabel);
+  if (owner) {
+    const withoutTable = owner.replace(/\s*\([^()]*\)\s*$/, '').trim();
+    if (withoutTable) return withoutTable;
+  }
+  return 'Tamu';
+}
+
+/** Pure rekap over mapped snapshot data: safe to unit-test without a server. */
+export function summarizeCafeDay(input: {
+  bills: CafeBillSummary[];
+  orderUnits: CafeOrderUnit[];
+}): CafeDailySummary {
+  let paidBillsCount = 0;
+  let totalRevenueIdr = 0;
+  let cashRevenueIdr = 0;
+  let nonCashRevenueIdr = 0;
+  let openBillsCount = 0;
+  let openBillsBalanceIdr = 0;
+  for (const bill of input.bills) {
+    const netReceiptIdr = bill.receipts.reduce(
+      (sum, receipt) => sum + Math.max(0, receipt.amountIdr - (receipt.refundedFromReceiptIdr ?? 0)),
+      0,
+    );
+    const receivedIdr = bill.receipts.length > 0 ? netReceiptIdr : Math.max(0, bill.verifiedReceiptsIdr || 0);
+    if (receivedIdr > 0) paidBillsCount += 1;
+    totalRevenueIdr += receivedIdr;
+    for (const receipt of bill.receipts) {
+      const net = Math.max(0, receipt.amountIdr - (receipt.refundedFromReceiptIdr ?? 0));
+      if (receipt.method === 'CASH') cashRevenueIdr += net;
+      else nonCashRevenueIdr += net;
+    }
+    if (bill.lifecycle !== 'VOID' && bill.balanceIdr > 0) {
+      openBillsCount += 1;
+      openBillsBalanceIdr += bill.balanceIdr;
+    }
+  }
+  return {
+    paidBillsCount,
+    totalRevenueIdr,
+    cashRevenueIdr,
+    // When receipt rows are absent the verified totals cannot be split by method.
+    nonCashRevenueIdr: input.bills.some((bill) => bill.receipts.length > 0)
+      ? nonCashRevenueIdr
+      : Math.max(0, totalRevenueIdr - cashRevenueIdr),
+    openBillsCount,
+    openBillsBalanceIdr,
+    activeKitchenUnits: input.orderUnits.filter((unit) => ACTIVE_KITCHEN_STATUSES.has(unit.fulfillmentStatus)).length,
+  };
 }
 
 export interface CafeStockPool {
@@ -91,6 +206,8 @@ export interface CafeServiceRequest {
 
 export interface CafeSnapshotData {
   outletName: string;
+  /** Whether the outlet currently accepts new orders (`outlet.acceptingOrders` in the staff snapshot). */
+  acceptingOrders: boolean;
   menuItems: CafeMenuItem[];
   tables: CafeTable[];
   orderUnits: CafeOrderUnit[];
@@ -98,6 +215,10 @@ export interface CafeSnapshotData {
   serviceRequests: CafeServiceRequest[];
   bills: CafeBillSummary[];
   stockPools: CafeStockPool[];
+  cashShifts: CafeCashShift[];
+  /** The currently OPEN cash shift, or null when no shift is open (cash tenders are then refused server-side). */
+  openShift: CafeCashShift | null;
+  dailySummary: CafeDailySummary;
   raw: Record<string, unknown>;
 }
 
@@ -110,9 +231,13 @@ function readOrderMode(value: unknown): OrderMode | undefined {
 }
 
 export class CafeCommandError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  readonly status: number;
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'CafeCommandError';
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -157,9 +282,74 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
     const rawRequests = (data.orderRequests ?? []) as Array<Record<string, unknown>>;
     const rawBills = (data.bills ?? []) as Array<Record<string, unknown>>;
     const rawPools = (data.stockPools ?? []) as Array<Record<string, unknown>>;
+    const rawVisits = (data.visits ?? []) as Array<Record<string, unknown>>;
+    const rawShifts = (data.cashShifts ?? []) as Array<Record<string, unknown>>;
+    const visitCustomerNames = new Map(
+      rawVisits.map((visit) => [String(visit.id ?? ''), typeof visit.customerName === 'string' ? visit.customerName : undefined]),
+    );
+    const orderUnits: CafeOrderUnit[] = rawUnits.map((u) => ({
+      id: String(u.id ?? ''),
+      orderId: String(u.orderId ?? ''),
+      itemName: String(u.itemNameSnapshot ?? u.itemName ?? 'Item'),
+      variantName: typeof u.variantNameSnapshot === 'string' ? u.variantNameSnapshot : undefined,
+      customerName: typeof u.customerNameSnapshot === 'string' ? u.customerNameSnapshot : undefined,
+      tableLabel: typeof u.tableLabelSnapshot === 'string' ? u.tableLabelSnapshot : undefined,
+      orderMode: readOrderMode(orderModes.get(u.orderId)),
+      fulfillmentStatus: String(u.fulfillmentStatus ?? 'QUEUED'),
+      grossIdr: Number(u.grossIdr ?? 0),
+    }));
+
+    const bills: CafeBillSummary[] = rawBills.map((b) => {
+      const allocated = Array.isArray(b.allocatedUnits) ? (b.allocatedUnits as Array<Record<string, unknown>>) : [];
+      const firstUnit = allocated[0];
+      const receiptsRaw = Array.isArray(b.receipts) ? (b.receipts as Array<Record<string, unknown>>) : [];
+      const customerName = billCustomerLabel({
+        customerName: b.customerName,
+        ownerLabel: b.ownerLabel,
+        visitCustomerName: visitCustomerNames.get(String(b.visitId ?? '')),
+        unitCustomerName: firstUnit && typeof firstUnit.customerNameSnapshot === 'string'
+          ? firstUnit.customerNameSnapshot
+          : undefined,
+      });
+      return {
+        id: String(b.id ?? ''),
+        customerName,
+        tableCode: typeof b.tableLabel === 'string' ? b.tableLabel : undefined,
+        visitId: typeof b.visitId === 'string' ? b.visitId : undefined,
+        totalIdr: Number(b.originalTotalIdr ?? b.totalIdr ?? b.subtotalIdr ?? 0),
+        balanceIdr: Number(b.balanceIdr ?? 0),
+        verifiedReceiptsIdr: Number(b.verifiedReceiptsIdr ?? 0),
+        paymentState: typeof b.paymentState === 'string' ? b.paymentState : undefined,
+        lifecycle: String(b.lifecycle ?? b.status ?? 'OPEN'),
+        receipts: receiptsRaw.map((receipt) => ({
+          id: typeof receipt.id === 'string' ? receipt.id : undefined,
+          method: String(receipt.method ?? ''),
+          amountIdr: Number(receipt.amountIdr ?? 0),
+          refundedFromReceiptIdr: Number(receipt.refundedFromReceiptIdr ?? 0),
+        })),
+      };
+    });
+
+    const cashShifts: CafeCashShift[] = rawShifts.map((shift) => ({
+      id: String(shift.id ?? ''),
+      state: String(shift.state ?? ''),
+      operatorName: typeof shift.operatorName === 'string' ? shift.operatorName : undefined,
+      businessDate: typeof shift.businessDate === 'string' ? shift.businessDate : undefined,
+      openingFloatIdr: Number(shift.openingFloatIdr ?? 0),
+      cashReceiptsIdr: Number(shift.cashReceiptsIdr ?? 0),
+      cashInIdr: Number(shift.cashInIdr ?? 0),
+      cashRefundsIdr: Number(shift.cashRefundsIdr ?? 0),
+      cashOutIdr: Number(shift.cashOutIdr ?? 0),
+      expectedCashIdr: Number(shift.expectedCashIdr ?? 0),
+      countedCashIdr: typeof shift.countedCashIdr === 'number' ? shift.countedCashIdr : null,
+      varianceIdr: typeof shift.varianceIdr === 'number' ? shift.varianceIdr : null,
+    }));
 
     return {
       outletName: outlet?.name || options.outletSlug,
+      acceptingOrders: typeof (data.outlet as { acceptingOrders?: unknown } | undefined)?.acceptingOrders === 'boolean'
+        ? (data.outlet as { acceptingOrders: boolean }).acceptingOrders
+        : true,
       menuItems: rawItems.map((m) => {
         const id = String(m.id ?? '');
         const embedded = Array.isArray(m.variants) ? (m.variants as Array<Record<string, unknown>>) : [];
@@ -196,15 +386,7 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
         qrToken: typeof t.qrToken === 'string' ? t.qrToken : undefined,
         status: String(t.physicalState ?? t.status ?? ''),
       })),
-      orderUnits: rawUnits.map((u) => ({
-        id: String(u.id ?? ''),
-        orderId: String(u.orderId ?? ''),
-        itemName: String(u.itemNameSnapshot ?? u.itemName ?? 'Item'),
-        variantName: typeof u.variantNameSnapshot === 'string' ? u.variantNameSnapshot : undefined,
-        orderMode: readOrderMode(orderModes.get(u.orderId)),
-        fulfillmentStatus: String(u.fulfillmentStatus ?? 'QUEUED'),
-        grossIdr: Number(u.grossIdr ?? 0),
-      })),
+      orderUnits,
       serviceRequests: rawServiceRequests.map((request) => ({
         id: String(request.id ?? ''),
         tableLabel: String(request.tableLabel ?? ''),
@@ -217,19 +399,15 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
         tableLabel: String(order.tableLabel ?? 'Bungkus'),
         state: String(order.state ?? ''),
       })),
-      bills: rawBills.map((b) => ({
-        id: String(b.id ?? ''),
-        customerName: typeof b.customerName === 'string' ? b.customerName : undefined,
-        tableCode: typeof b.tableLabel === 'string' ? b.tableLabel : undefined,
-        totalIdr: Number(b.totalIdr ?? 0),
-        balanceIdr: Number(b.balanceIdr ?? 0),
-        lifecycle: String(b.lifecycle ?? b.status ?? 'OPEN'),
-      })),
+      bills,
       stockPools: rawPools.map((p) => ({
         id: String(p.id ?? ''),
         name: String(p.name ?? p.code ?? ''),
         quantityRemaining: Number(p.onHand ?? p.quantityRemaining ?? 0),
       })),
+      cashShifts,
+      openShift: cashShifts.find((shift) => shift.state === 'OPEN') ?? null,
+      dailySummary: summarizeCafeDay({ bills, orderUnits }),
       raw: data,
     };
   }
@@ -316,5 +494,42 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
       tenderedIdr?: number;
       idempotencyKey: string;
     }) => sendStaffCommand<{ receiptId?: string; billId: string }>('RECORD_PAYMENT', payload),
+
+    rejectOrderRequest: (payload: {
+      orderRequestId: string;
+      reason?: string;
+    }) => sendStaffCommand<{ orderRequestId: string; state: string; reason?: string }>('REJECT_ORDER_REQUEST', payload),
+
+    cancelOrderUnit: (payload: {
+      unitId: string;
+      reason: string;
+      restockChoice?: 'RESTOCK' | 'WASTE';
+      issueRefundNow?: boolean;
+      approverName?: string;
+    }) => sendStaffCommand<{ unitId: string; billId: string; creditAmountIdr: number; balanceIdr: number }>(
+      'CANCEL_UNIT_OR_REFUND',
+      { restockChoice: 'RESTOCK', issueRefundNow: false, ...payload },
+    ),
+
+    openCashShift: (payload: { amountIdr?: number } = {}) =>
+      sendStaffCommand<{ shiftId: string; state: string; expectedCashIdr: number }>('CASH_SHIFT_ACTION', {
+        action: 'OPEN_SHIFT',
+        amountIdr: payload.amountIdr ?? 0,
+      }),
+
+    closeCashShift: (payload: {
+      shiftId?: string;
+      countedCashIdr: number;
+      reason?: string;
+    }) => sendStaffCommand<{ shiftId: string; state: string; expectedCashIdr: number; countedCashIdr: number; varianceIdr: number }>(
+      'CASH_SHIFT_ACTION',
+      { action: 'CLOSE_SHIFT', ...payload },
+    ),
+
+    setOutletAcceptingOrders: (acceptingOrders: boolean) =>
+      sendStaffCommand<{ updated: boolean; acceptingOrders: boolean }>('SETTINGS_PROMO_FEEDBACK_ACTION', {
+        action: 'UPDATE_OUTLET_POLICY',
+        acceptingOrders,
+      }),
   };
 }

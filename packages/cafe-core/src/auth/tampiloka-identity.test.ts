@@ -62,6 +62,25 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
     assert.doesNotThrow(() => assertStaffCommandAuthorized('MENU_STOCK_ACTION', 'manager'));
     assert.doesNotThrow(() => assertStaffCommandAuthorized('CANCEL_UNIT_OR_REFUND', 'owner'));
 
+    // Universal POS operational controls: cash shift is operated by the cashier
+    // drawer roles only; outlet order acceptance is owner/admin/manager only.
+    for (const role of ['owner', 'admin', 'manager', 'cashier'] as const) {
+      assert.doesNotThrow(() => assertStaffCommandAuthorized('CASH_SHIFT_ACTION', role));
+      assert.doesNotThrow(() => assertStaffCommandAuthorized('REJECT_ORDER_REQUEST', role));
+    }
+    for (const role of ['staff', 'kitchen', 'viewer'] as const) {
+      assert.throws(() => assertStaffCommandAuthorized('CASH_SHIFT_ACTION', role));
+      assert.throws(() => assertStaffCommandAuthorized('REJECT_ORDER_REQUEST', role));
+    }
+    for (const role of ['owner', 'admin', 'manager'] as const) {
+      assert.doesNotThrow(() => assertStaffCommandAuthorized('SETTINGS_PROMO_FEEDBACK_ACTION', role));
+      assert.doesNotThrow(() => assertStaffCommandAuthorized('CANCEL_UNIT_OR_REFUND', role));
+    }
+    for (const role of ['cashier', 'staff', 'kitchen', 'viewer'] as const) {
+      assert.throws(() => assertStaffCommandAuthorized('SETTINGS_PROMO_FEEDBACK_ACTION', role));
+      assert.throws(() => assertStaffCommandAuthorized('CANCEL_UNIT_OR_REFUND', role));
+    }
+
     // Unknown/fake commands are denied
     assert.throws(() => assertStaffCommandAuthorized('POS_CREATE_ORDER', 'owner'));
   });
