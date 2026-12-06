@@ -130,7 +130,7 @@ test('Reproducible 13-step real-HTTP Gula Padi E2E (Identity HTTP + Cafe HTTP + 
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
-        (specifier === './index' || specifier === './index.ts' || specifier === '../db/index' || specifier === '../../src/db/index.ts') &&
+        (specifier === '#cafe-database' || specifier === './index' || specifier === './index.ts' || specifier === '../db/index' || specifier === '../../src/db/index.ts') &&
         (context.parentURL?.includes('/packages/cafe-core/src/') || context.parentURL?.endsWith('/routes/api/deployment.ts'))
       ) {
         return { url: 'data:text/javascript,export const db = globalThis.__cafeE2eSqliteDb; export const usingDemoDatabase = false;', shortCircuit: true };

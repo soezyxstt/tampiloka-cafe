@@ -3,7 +3,7 @@ import rawConfig from '../../config/cafe.json' with { type: 'json' };
 import { cafeConfig } from '../../src/config/cafe.ts';
 import { getIdentityConfigFromEnv } from '../../src/auth/tampiloka-identity.ts';
 import { and, eq } from 'drizzle-orm';
-import { db } from '../../src/db/index.ts';
+import { db } from '#cafe-database';
 import { outlets, tenants } from '../../src/db/schema.ts';
 import { DEFAULT_OUTLET_ID, DEFAULT_TENANT_ID } from '../../src/db/seed.ts';
 

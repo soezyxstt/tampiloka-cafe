@@ -98,7 +98,7 @@ test('isolated SQLite runs the real demo seed and service lifecycle', async () =
   const db = createD1StateDatabase(async () => remote, 'test');
   globalThis.__cafeSqliteTestDb = db;
   const hook = registerHooks({ resolve(specifier, context, nextResolve) {
-    if (specifier === './index.ts' && /\/src\/db\/(seed|service)\.ts$/.test(context.parentURL || '')) {
+    if (specifier === '#cafe-database' && /\/src\/db\/(seed|service)\.ts$/.test(context.parentURL || '')) {
       return { url: 'data:text/javascript,export const db = globalThis.__cafeSqliteTestDb;', shortCircuit: true };
     }
     return nextResolve(specifier, context);

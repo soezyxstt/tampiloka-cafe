@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { db } from './index.ts';
+import { db } from '#cafe-database';
 import { samplePhotos } from './sample-photos.ts';
 import {
   users,
@@ -80,7 +80,7 @@ import {
   hasFormulaInjectionPrefix,
   type Point2D,
 } from '../domain/rules.ts';
-import { eq, and, desc, asc, inArray, isNull } from 'drizzle-orm';
+import { eq, and, desc, asc, inArray, isNull, sql } from 'drizzle-orm';
 import { cafeConfig, isModuleEnabled } from '../config/cafe.ts';
 import { filterSnapshotByModules, type Surface } from '../domain/capabilities.ts';
 import { assertDemoRuntime, assertValidOutlet, isProductionTransactionRuntime } from './runtime.ts';
@@ -131,39 +131,101 @@ async function createSeatedVisit(tx: CafeTransaction, table: typeof cafeTables.$
 }
 
 type StockRequirement = { poolId: string; quantity: number };
+const orderWriteBatchSize = 100;
 
-async function unitStockRequirements(tx: CafeTransaction, unit: typeof orderItemUnits.$inferSelect): Promise<StockRequirement[]> {
-  const [line] = await tx.select().from(orderLines).where(eq(orderLines.id, unit.orderLineId));
+function stockRequirements(unit: typeof orderItemUnits.$inferSelect, line?: typeof orderLines.$inferSelect): StockRequirement[] {
   const snapshot = line?.modifiersSnapshotJson as { stockConsumptions?: StockRequirement[] } | undefined;
   if (snapshot && !Array.isArray(snapshot) && Array.isArray(snapshot.stockConsumptions)) return snapshot.stockConsumptions;
   // Legacy sample orders only tracked their base variant.
   return unit.stockPoolId ? [{ poolId: unit.stockPoolId, quantity: unit.consumptionUnits }] : [];
 }
 
+async function unitStockRequirements(tx: CafeTransaction, unit: typeof orderItemUnits.$inferSelect): Promise<StockRequirement[]> {
+  const [line] = await tx.select().from(orderLines).where(eq(orderLines.id, unit.orderLineId));
+  return stockRequirements(unit, line);
+}
+
 async function releaseSettledPrepayUnits(tx: CafeTransaction, bill: typeof bills.$inferSelect, actorName: string) {
-  const billAllocations = await tx.select().from(billUnitAllocations).where(and(eq(billUnitAllocations.billId, bill.id), eq(billUnitAllocations.active, true)));
-  if (!billAllocations.length) return;
-  const allocatedUnits = await tx.select().from(orderItemUnits).where(inArray(orderItemUnits.id, billAllocations.map(allocation => allocation.orderUnitId)));
   // A merged bill can contain multiple original promotion/funding groups. Each
   // group must inspect every active allocation, including siblings split off earlier.
-  for (const fundingGroupId of new Set(allocatedUnits.map(unit => unit.fundingGroupId))) {
-    const groupUnits = await tx.select().from(orderItemUnits).where(eq(orderItemUnits.fundingGroupId, fundingGroupId));
-    const allocations = await tx.select().from(billUnitAllocations).where(and(inArray(billUnitAllocations.orderUnitId, groupUnits.map(unit => unit.id)), eq(billUnitAllocations.active, true)));
-    const billIds = [...new Set(allocations.map(allocation => allocation.billId))];
-    if (!billIds.length) continue;
-    const groupBills = await tx.select().from(bills).where(inArray(bills.id, billIds));
-    if (!canReleasePromoGroupToKitchen({ paymentPolicy: 'PREPAY', groupBills: groupBills.map(entry => ({ billId: entry.id, paymentState: entry.paymentState, lifecycle: entry.lifecycle })) })) continue;
-    for (const unit of groupUnits.filter(unit => unit.fulfillmentStatus === 'HELD_FOR_PAYMENT')) {
-      await tx.update(orderItemUnits).set({ fulfillmentStatus: 'QUEUED', queuedAt: new Date(), version: unit.version + 1 }).where(eq(orderItemUnits.id, unit.id));
-      for (const requirement of await unitStockRequirements(tx, unit)) {
-        const [pool] = await tx.select().from(stockPools).where(eq(stockPools.id, requirement.poolId));
-        if (!pool || pool.mode !== 'FINITE') continue;
-        if (pool.reserved < requirement.quantity || pool.onHand < requirement.quantity) throw operationError('STOCK_RESERVATION_INVALID', 'Reservasi stok pesanan tidak sesuai. Periksa stok sebelum melepas ke dapur.');
-        const onHand = pool.onHand - requirement.quantity;
-        await tx.update(stockPools).set({ onHand, reserved: pool.reserved - requirement.quantity, version: pool.version + 1 }).where(eq(stockPools.id, pool.id));
-        await tx.insert(stockMovements).values({ id: makeId('smov'), tenantId: DEFAULT_TENANT_ID, outletId: DEFAULT_OUTLET_ID, poolId: pool.id, orderUnitId: unit.id, type: 'CONSUME', quantity: requirement.quantity, beforeOnHand: pool.onHand, afterOnHand: onHand, actor: actorName, reason: 'Pelepasan pesanan setelah seluruh kewajiban PREPAY selesai', effectKey: `eff_settle_consume_${unit.id}_${pool.id}` });
-      }
+  const activeAllocation = and(eq(billUnitAllocations.orderUnitId, orderItemUnits.id), eq(billUnitAllocations.active, true));
+  const fundingGroups = tx.select({ id: orderItemUnits.fundingGroupId }).from(orderItemUnits)
+    .innerJoin(billUnitAllocations, activeAllocation)
+    .where(eq(billUnitAllocations.billId, bill.id));
+  const inFundingGroups = inArray(orderItemUnits.fundingGroupId, fundingGroups);
+  const heldUnits = await tx.select().from(orderItemUnits)
+    .where(and(inFundingGroups, eq(orderItemUnits.fulfillmentStatus, 'HELD_FOR_PAYMENT')));
+  if (!heldUnits.length) return;
+
+  const obligations = await tx.selectDistinct({
+    fundingGroupId: orderItemUnits.fundingGroupId,
+    billId: bills.id,
+    paymentState: bills.paymentState,
+    lifecycle: bills.lifecycle,
+  }).from(orderItemUnits)
+    .innerJoin(billUnitAllocations, activeAllocation)
+    .innerJoin(bills, eq(bills.id, billUnitAllocations.billId))
+    .where(inFundingGroups);
+  const billsByGroup = new Map<string, typeof obligations>();
+  for (const obligation of obligations) {
+    const groupBills = billsByGroup.get(obligation.fundingGroupId) ?? [];
+    groupBills.push(obligation);
+    billsByGroup.set(obligation.fundingGroupId, groupBills);
+  }
+  const releasableGroups = new Set<string>();
+  for (const [groupId, groupBills] of billsByGroup) {
+    if (canReleasePromoGroupToKitchen({ paymentPolicy: 'PREPAY', groupBills })) releasableGroups.add(groupId);
+  }
+  const releaseUnits = heldUnits.filter(unit => releasableGroups.has(unit.fundingGroupId));
+  if (!releaseUnits.length) return;
+
+  const lineIds = [...new Set(releaseUnits.map(unit => unit.orderLineId))];
+  const lines = await tx.select().from(orderLines).where(inArray(orderLines.id, lineIds));
+  const linesById = new Map(lines.map(line => [line.id, line]));
+  const requirements = releaseUnits.map(unit => stockRequirements(unit, linesById.get(unit.orderLineId)));
+  const poolIds = [...new Set(requirements.flat().map(row => row.poolId))];
+  const pools = poolIds.length
+    ? await tx.select().from(stockPools).where(inArray(stockPools.id, poolIds)).for('update')
+    : [];
+  const poolsById = new Map(pools.map(pool => [pool.id, pool]));
+  const changed = new Set<typeof stockPools.$inferSelect>();
+  const movements: (typeof stockMovements.$inferInsert)[] = [];
+
+  releaseUnits.forEach((unit, index) => {
+    for (const requirement of requirements[index]) {
+      const pool = poolsById.get(requirement.poolId);
+      if (pool?.mode !== 'FINITE') continue;
+      if (pool.reserved < requirement.quantity || pool.onHand < requirement.quantity) throw operationError('STOCK_RESERVATION_INVALID', 'Reservasi stok pesanan tidak sesuai. Periksa stok sebelum melepas ke dapur.');
+      const beforeOnHand = pool.onHand;
+      pool.onHand -= requirement.quantity;
+      pool.reserved -= requirement.quantity;
+      pool.version += 1;
+      changed.add(pool);
+      movements.push({
+        id: makeId('smov'), tenantId: DEFAULT_TENANT_ID, outletId: DEFAULT_OUTLET_ID,
+        poolId: pool.id, orderUnitId: unit.id, type: 'CONSUME', quantity: requirement.quantity,
+        beforeOnHand, afterOnHand: pool.onHand, actor: actorName,
+        reason: 'Pelepasan pesanan setelah seluruh kewajiban PREPAY selesai',
+        effectKey: `eff_settle_consume_${unit.id}_${pool.id}`,
+      });
     }
+  });
+
+  await tx.update(orderItemUnits).set({
+    fulfillmentStatus: 'QUEUED', queuedAt: new Date(), version: sql`${orderItemUnits.version} + 1`,
+  }).where(inArray(orderItemUnits.id, releaseUnits.map(unit => unit.id)));
+
+  const changedPools = [...changed];
+  for (let offset = 0; offset < changedPools.length; offset += orderWriteBatchSize) {
+    const batch = changedPools.slice(offset, offset + orderWriteBatchSize);
+    const value = (field: 'onHand' | 'reserved' | 'version') =>
+      sql<number>`case ${stockPools.id} ${sql.join(batch.map(pool => sql`when ${pool.id} then cast(${pool[field]} as integer)`), sql` `)} end`;
+    await tx.update(stockPools).set({
+      onHand: value('onHand'), reserved: value('reserved'), version: value('version'),
+    }).where(inArray(stockPools.id, batch.map(pool => pool.id)));
+  }
+  for (let offset = 0; offset < movements.length; offset += orderWriteBatchSize) {
+    await tx.insert(stockMovements).values(movements.slice(offset, offset + orderWriteBatchSize));
   }
 }
 
@@ -1170,55 +1232,46 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
       const isImmediateKitchenRelease =
         effectivePolicy === 'PAY_LATER' || quote.totalIdr === 0;
 
+      const movements: (typeof stockMovements.$inferInsert)[] = [];
       for (const [poolId, qtyNeeded] of poolConsumption.entries()) {
         const pool = poolRows.find((p) => p.id === poolId);
-        if (pool && pool.mode === 'FINITE') {
-          const avail = computeAvailableStock(pool);
-          if (avail < qtyNeeded) {
-            throw new Error(
-              `Stok "${pool.name}" tidak mencukupi (tersisa ${avail}, dibutuhkan ${qtyNeeded}).`
-            );
-          }
-          if (isImmediateKitchenRelease) {
-            const newOnHand = pool.onHand - qtyNeeded;
-            await tx
-              .update(stockPools)
-              .set({ onHand: newOnHand, version: pool.version + 1, updatedAt: new Date() })
-              .where(eq(stockPools.id, pool.id));
-            await tx.insert(stockMovements).values({
-              id: makeId('smov'),
-              tenantId: DEFAULT_TENANT_ID,
-              outletId: DEFAULT_OUTLET_ID,
-              poolId: pool.id,
-              type: 'CONSUME',
-              quantity: qtyNeeded,
-              beforeOnHand: pool.onHand,
-              afterOnHand: newOnHand,
-              actor: input.actorName,
-              reason: `Pelepasan langsung pesanan (${effectivePolicy})`,
-              effectKey: `eff_accept_consume_${req.id}_${pool.id}`,
-            });
-          } else {
-            const newReserved = pool.reserved + qtyNeeded;
-            await tx
-              .update(stockPools)
-              .set({ reserved: newReserved, version: pool.version + 1, updatedAt: new Date() })
-              .where(eq(stockPools.id, pool.id));
-            await tx.insert(stockMovements).values({
-              id: makeId('smov'),
-              tenantId: DEFAULT_TENANT_ID,
-              outletId: DEFAULT_OUTLET_ID,
-              poolId: pool.id,
-              type: 'RESERVE',
-              quantity: qtyNeeded,
-              beforeOnHand: pool.onHand,
-              afterOnHand: pool.onHand,
-              actor: input.actorName,
-              reason: 'Reservasi stok menunggu pembayaran PREPAY',
-              effectKey: `eff_accept_reserve_${req.id}_${pool.id}`,
-            });
-          }
+        if (pool?.mode !== 'FINITE') continue;
+
+        const avail = computeAvailableStock(pool);
+        if (avail < qtyNeeded) {
+          throw new Error(
+            `Stok "${pool.name}" tidak mencukupi (tersisa ${avail}, dibutuhkan ${qtyNeeded}).`
+          );
         }
+        movements.push({
+          id: makeId('smov'),
+          tenantId: DEFAULT_TENANT_ID,
+          outletId: DEFAULT_OUTLET_ID,
+          poolId: pool.id,
+          type: isImmediateKitchenRelease ? 'CONSUME' : 'RESERVE',
+          quantity: qtyNeeded,
+          beforeOnHand: pool.onHand,
+          afterOnHand: isImmediateKitchenRelease ? pool.onHand - qtyNeeded : pool.onHand,
+          actor: input.actorName,
+          reason: isImmediateKitchenRelease
+            ? `Pelepasan langsung pesanan (${effectivePolicy})`
+            : 'Reservasi stok menunggu pembayaran PREPAY',
+          effectKey: `eff_accept_${isImmediateKitchenRelease ? 'consume' : 'reserve'}_${req.id}_${pool.id}`,
+        });
+      }
+
+      // Batch independent rows while keeping stock validation, writes and rollback on one transaction.
+      for (let offset = 0; offset < movements.length; offset += orderWriteBatchSize) {
+        const batch = movements.slice(offset, offset + orderWriteBatchSize);
+        const quantity = sql<number>`case ${stockPools.id} ${sql.join(batch.map(row => sql`when ${row.poolId} then cast(${row.quantity} as integer)`), sql` `)} end`;
+        await tx.update(stockPools).set({
+          ...(isImmediateKitchenRelease
+            ? { onHand: sql`${stockPools.onHand} - (${quantity})` }
+            : { reserved: sql`${stockPools.reserved} + (${quantity})` }),
+          version: sql`${stockPools.version} + 1`,
+          updatedAt: new Date(),
+        }).where(inArray(stockPools.id, batch.map(row => row.poolId)));
+        await tx.insert(stockMovements).values(batch);
       }
 
       const [admittedParticipant] = await tx.select().from(visitParticipants).where(and(eq(visitParticipants.visitId, visitId), eq(visitParticipants.principalId, req.principalId), eq(visitParticipants.status, 'ACTIVE')));
@@ -1260,12 +1313,14 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
         version: 1,
       });
 
-      const createdUnitIds: Array<{ id: string; netIdr: number }> = [];
+      const lineRows: (typeof orderLines.$inferInsert)[] = [];
+      const unitRows: (typeof orderItemUnits.$inferInsert)[] = [];
       let unitCursor = 0;
 
       for (const line of linesSnapshot) {
         const lineId = makeId('oline');
-        await tx.insert(orderLines).values({
+        const variant = variantRows.find(row => row.id === line.variantId);
+        lineRows.push({
           id: lineId,
           tenantId: DEFAULT_TENANT_ID,
           outletId: DEFAULT_OUTLET_ID,
@@ -1274,7 +1329,12 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
           variantId: line.variantId,
           itemNameSnapshot: line.itemName,
           variantNameSnapshot: line.variantName,
-          modifiersSnapshotJson: { labels: line.modifiers || [], stockConsumptions: line.stockConsumptions || (variantRows.find(variant => variant.id === line.variantId)?.stockPoolId ? [{ poolId: variantRows.find(variant => variant.id === line.variantId)!.stockPoolId!, quantity: variantRows.find(variant => variant.id === line.variantId)!.consumptionUnits }] : []) },
+          modifiersSnapshotJson: {
+            labels: line.modifiers || [],
+            stockConsumptions: line.stockConsumptions || (variant?.stockPoolId
+              ? [{ poolId: variant.stockPoolId, quantity: variant.consumptionUnits }]
+              : []),
+          },
           note: line.note || '',
           unitBasePriceIdr: line.unitPriceIdr,
           quantity: line.quantity,
@@ -1291,9 +1351,8 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
           };
           unitCursor += 1;
 
-          const variantObj = variantRows.find((vr) => vr.id === line.variantId);
           const unitId = makeId('unit');
-          await tx.insert(orderItemUnits).values({
+          unitRows.push({
             id: unitId,
             tenantId: DEFAULT_TENANT_ID,
             outletId: DEFAULT_OUTLET_ID,
@@ -1303,8 +1362,8 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
             ordinal: ord,
             menuItemId: line.menuItemId,
             variantId: line.variantId,
-            stockPoolId: variantObj?.stockPoolId ?? null,
-            consumptionUnits: variantObj?.consumptionUnits ?? 1,
+            stockPoolId: variant?.stockPoolId ?? null,
+            consumptionUnits: variant?.consumptionUnits ?? 1,
             itemNameSnapshot: line.itemName,
             variantNameSnapshot: line.variantName,
             modifiersSummary: (line.modifiers || []).join(', '),
@@ -1322,8 +1381,14 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
             fundingGroupId: pricingGroupId,
             queuedAt: isImmediateKitchenRelease ? new Date() : null,
           });
-          createdUnitIds.push({ id: unitId, netIdr: uBreak.netIdr });
         }
+      }
+
+      for (let offset = 0; offset < lineRows.length; offset += orderWriteBatchSize) {
+        await tx.insert(orderLines).values(lineRows.slice(offset, offset + orderWriteBatchSize));
+      }
+      for (let offset = 0; offset < unitRows.length; offset += orderWriteBatchSize) {
+        await tx.insert(orderItemUnits).values(unitRows.slice(offset, offset + orderWriteBatchSize));
       }
 
       const billId = makeId('bill');
@@ -1356,16 +1421,17 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
         shareExpiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000),
       });
 
-      for (const u of createdUnitIds) {
-        await tx.insert(billUnitAllocations).values({
+      for (let offset = 0; offset < unitRows.length; offset += orderWriteBatchSize) {
+        const batch = unitRows.slice(offset, offset + orderWriteBatchSize);
+        await tx.insert(billUnitAllocations).values(batch.map(unit => ({
           id: makeId('balloc'),
           tenantId: DEFAULT_TENANT_ID,
           outletId: DEFAULT_OUTLET_ID,
           billId,
-          orderUnitId: u.id,
-          amountIdr: u.netIdr,
+          orderUnitId: unit.id,
+          amountIdr: unit.netIdr,
           active: true,
-        });
+        })));
       }
 
       await tx

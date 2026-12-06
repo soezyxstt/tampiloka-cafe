@@ -2,6 +2,13 @@
   "name": "@tampiloka/cafe-core",
   "version": "0.3.1",
   "private": true,
+  "imports": {
+    "#cafe-database": {
+      "workerd": "./src/db/workers.ts",
+      "browser": "./src/demo-runtime/worker-database.ts",
+      "default": "./src/db/index.ts"
+    }
+  },
   "exports": {
     "./next-config": "./next-config.mjs",
     "./*": "./*"

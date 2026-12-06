@@ -79,9 +79,12 @@ The server database connection and Drizzle configuration accept `DATABASE_PROVID
 
 ## Media storage API
 
-Configure `OBJECT_STORAGE_PROVIDER=s3` and `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (optionally `S3_REGION`), or use `OBJECT_STORAGE_PROVIDER=uploadthing` with `UPLOADTHING_TOKEN`. Set a unique random `CAFE_MEDIA_SECRET` of at least 32 bytes in the server environment. Keep credentials out of client code and use HTTPS. This secret grants upload and deletion access and signs public image links; changing it or the provider invalidates existing links. Use a dedicated bucket or UploadThing account for this cafe.
+Configure `OBJECT_STORAGE_PROVIDER=s3` and `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (optionally `S3_REGION`), or use `OBJECT_STORAGE_PROVIDER=uploadthing` with `UPLOADTHING_TOKEN` on Node. Use a dedicated bucket or UploadThing account for each Cafe. Set a unique random `CAFE_MEDIA_SECRET` of at least 32 bytes in the server environment. It signs public image links. Changing the secret or provider invalidates existing links.
 
-A trusted administrator sends the raw JPEG, PNG or WebP body to `POST /api/v1/media` with `Authorization: Bearer <CAFE_MEDIA_SECRET>`. The limit is 5 MiB. The response contains an opaque `key` and a public relative `url`; save the returned URL as an absolute HTTPS URL in catalog content. The returned key encapsulates the actual provider-issued key, including UploadThing keys. `GET` on that URL serves the image publicly. Send `DELETE /api/v1/media?key=<encoded-key>` with the same authorization to remove it. Images may remain in caches briefly after deletion. The API is independent of demo mode and does not enable staff, ordering, or payment routes. There is no built-in media management UI or automatic cleanup of unused files.
+Send a raw JPEG, PNG or WebP body up to 5 MiB to `POST /api/v1/media`. The response includes an opaque `key` and a signed relative `url`. Save the URL as an absolute HTTPS URL in the catalog. Anyone with the signed URL can read the image. Send `DELETE /api/v1/media?key=<encoded-key>` to remove it. Existing caches can serve the image briefly after deletion.
+
+- The Workers POS endpoint accepts a Tampiloka Identity access token with `tampiloka:workspaces` and an active owner, admin or manager role on the configured service and outlet. Use the landing URL. If you include `X-Tampiloka-Outlet-ID` or `X-Tampiloka-Service-ID`, they must match the deployment.
+- Trusted server callers of the Next.js endpoint use `Authorization: Bearer <CAFE_MEDIA_SECRET>` for upload and delete.
 
 ### SQLite providers
 

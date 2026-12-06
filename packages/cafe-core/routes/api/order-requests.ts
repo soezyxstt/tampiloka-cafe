@@ -1,4 +1,3 @@
-import { NextRequest, NextResponse } from 'next/server';
 import { submitCustomerOrderRequest, makeId } from '../../src/db/service';
 import { cafeConfig } from '../../src/config/cafe';
 import { assertCommandAllowed, CapabilityError } from '../../src/domain/capabilities';
@@ -6,7 +5,7 @@ import { assertTransactionRuntime } from '../../src/db/runtime';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(req: NextRequest) {
+export async function POST(req: Request) {
   const requestId = makeId('req');
   try {
     const mode = assertTransactionRuntime({ surface: 'customer' });
@@ -19,12 +18,12 @@ export async function POST(req: NextRequest) {
       ...body,
       idempotencyKey,
     });
-    return NextResponse.json({
+    return Response.json({
       data: result,
       meta: { requestId, serverTime: new Date().toISOString() },
     });
   } catch (error: any) {
-    return NextResponse.json(
+    return Response.json(
       {
         error: {
           code: error.code || 'ORDER_REQUEST_FAILED',
