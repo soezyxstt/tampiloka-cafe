@@ -164,6 +164,8 @@ describe('Tampiloka Identity staff middleware, command RBAC & production runtime
     assert.equal(allowed.ok, true);
     assert.equal(introspectPayloads.at(-1)?.outletId, 'out_garut');
     assert.equal(introspectPayloads.at(-1)?.serviceInstanceId, 'svc_gp_cafe');
+    assert.equal(introspectPayloads[0]?.outletId, 'out_garut');
+    assert.equal(introspectPayloads[0]?.serviceInstanceId, 'svc_gp_cafe');
 
     revoked = true;
     const denied = await verifyStaffIdentityRequest(headers, {
