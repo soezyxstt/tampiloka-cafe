@@ -3187,6 +3187,7 @@ export async function updateOutletSettingsOrPromoOrFeedback(input: {
   paymentPolicy?: 'PREPAY' | 'PAY_LATER';
   takeawayPaymentPolicy?: 'PREPAY' | 'PAY_LATER';
   autoAcceptParticipant?: boolean;
+  acceptingOrders?: boolean;
   geofenceRadiusMeters?: number;
   serviceChargeBps?: number;
   taxBps?: number;
@@ -3230,7 +3231,7 @@ export async function updateOutletSettingsOrPromoOrFeedback(input: {
     if (input.action === 'UPDATE_OUTLET_POLICY') {
       for (const policy of [input.paymentPolicy, input.takeawayPaymentPolicy]) if (policy !== undefined && !['PREPAY', 'PAY_LATER'].includes(policy)) throw operationError('INVALID_PAYMENT_POLICY', 'Kebijakan pembayaran harus PREPAY atau PAY_LATER.');
       for (const rate of [input.serviceChargeBps, input.taxBps]) if (rate !== undefined && (!Number.isInteger(rate) || rate < 0 || rate > 3000)) throw operationError('INVALID_RATE', 'Pajak dan layanan harus berupa basis poin bulat antara 0 dan 3000.');
-      for (const flag of [input.autoAcceptParticipant, input.serviceInTaxBase, input.taxInclusiveDisplay]) if (flag !== undefined && typeof flag !== 'boolean') throw operationError('INVALID_POLICY_FLAG', 'Pilihan kebijakan harus bernilai benar atau salah.');
+      for (const flag of [input.autoAcceptParticipant, input.serviceInTaxBase, input.taxInclusiveDisplay, input.acceptingOrders]) if (flag !== undefined && typeof flag !== 'boolean') throw operationError('INVALID_POLICY_FLAG', 'Pilihan kebijakan harus bernilai benar atau salah.');
       if (input.geofenceRadiusMeters !== undefined && (!Number.isInteger(input.geofenceRadiusMeters) || input.geofenceRadiusMeters < 1 || input.geofenceRadiusMeters > 5000)) throw operationError('INVALID_RADIUS', 'Radius lokasi harus antara 1 dan 5000 meter.');
       return await withOutletTransaction(async tx => {
       const outletRows = await tx.select().from(outlets).where(eq(outlets.id, DEFAULT_OUTLET_ID));
@@ -3255,12 +3256,14 @@ export async function updateOutletSettingsOrPromoOrFeedback(input: {
           taxBps: nextTaxBps,
           serviceInTaxBase: input.serviceInTaxBase ?? cur.serviceInTaxBase,
           taxInclusiveDisplay: input.taxInclusiveDisplay ?? cur.taxInclusiveDisplay,
+          acceptingOrders: input.acceptingOrders ?? cur.acceptingOrders,
           policyVersion: cur.policyVersion + 1,
           updatedAt: new Date(),
         })
         .where(eq(outlets.id, DEFAULT_OUTLET_ID));
       return {
         updated: true,
+        acceptingOrders: input.acceptingOrders ?? cur.acceptingOrders,
         serviceChargeBps: nextServiceBps,
         taxBps: nextTaxBps,
         taxInclusiveDisplay: input.taxInclusiveDisplay ?? cur.taxInclusiveDisplay,

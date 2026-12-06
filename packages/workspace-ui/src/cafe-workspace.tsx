@@ -3,6 +3,8 @@ import {
   CafeCommandError,
   createCafeApiClient,
   type CafeBillSummary,
+  type CafeCashShift,
+  type CafeDailySummary,
   type CafeMenuItem,
   type CafeOrderUnit,
   type CafeOrderRequest,
@@ -47,10 +49,19 @@ function formatIdr(amount: number): string {
   }).format(amount);
 }
 
+/** Parse staff-typed Rupiah input ("100000" / "100.000") into a safe integer, or null when invalid. */
+function parseRupiahInput(value: string): number | null {
+  const digits = value.replace(/[^\d]/g, '');
+  if (!digits) return null;
+  const parsed = Number(digits);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 /**
  * Single source of truth for Cafe POS / Kitchen (KDS) / Tables / Billing (`@tampiloka/cafe-workspace`).
  * Consumed by both Web (`app.tampiloka.site`) and Native (`tampiloka-app`).
- * Uses ONLY the real Cafe backend contracts (`CREATE_QUOTE`, `SUBMIT_ORDER_REQUEST`, `ACCEPT_ORDER_REQUEST`, `TRANSITION_UNITS`, `RECORD_PAYMENT`).
+ * Uses ONLY the real Cafe backend contracts (`CREATE_QUOTE`, `SUBMIT_ORDER_REQUEST`, `ACCEPT_ORDER_REQUEST`, `REJECT_ORDER_REQUEST`, `TRANSITION_UNITS`, `RECORD_PAYMENT`, `CASH_SHIFT_ACTION`, `CANCEL_UNIT_OR_REFUND`, `SETTINGS_PROMO_FEEDBACK_ACTION`).
+ * Role gating here only mirrors the server matrix in `command-rbac.ts`; the server remains authoritative.
  */
 export function CafeWorkspace({
   organizationName,
@@ -88,6 +99,13 @@ export function CafeWorkspace({
   const canPrepare = ['owner', 'admin', 'manager', 'cashier', 'kitchen', 'Kasir'].includes(roleLabel);
   const canCharge = ['owner', 'admin', 'manager', 'cashier', 'Kasir'].includes(roleLabel);
   const canManageMenu = ['owner', 'admin', 'manager'].includes(roleLabel);
+  // Mirrors of the server-side command RBAC matrix (`command-rbac.ts`); the server
+  // re-checks every command, so these gates only hide controls that would fail.
+  const actorRole = roleLabel.trim().toLowerCase();
+  const canCashShift = ['owner', 'admin', 'manager', 'cashier'].includes(actorRole);
+  const canOutletControl = ['owner', 'admin', 'manager'].includes(actorRole);
+  const canRejectRequest = ['owner', 'admin', 'manager', 'cashier'].includes(actorRole);
+  const canCancelUnit = ['owner', 'admin', 'manager'].includes(actorRole);
   const receivedSnapshot = useRef(false);
   const actionInFlight = useRef(false);
   const pendingOrder = useRef<Parameters<typeof client.submitOrderRequest>[0] | null>(null);
@@ -99,6 +117,17 @@ export function CafeWorkspace({
   const [resolvedOutletName, setResolvedOutletName] = useState(outletName);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [cashShifts, setCashShifts] = useState<CafeCashShift[]>([]);
+  const [openShift, setOpenShift] = useState<CafeCashShift | null>(null);
+  const [acceptingOrders, setAcceptingOrders] = useState(true);
+  const [dailySummary, setDailySummary] = useState<CafeDailySummary | null>(null);
+  const [openingFloatInput, setOpeningFloatInput] = useState('0');
+  const [countedCashInput, setCountedCashInput] = useState('');
+  const [closeShiftReason, setCloseShiftReason] = useState('');
+  const [rejectingRequestId, setRejectingRequestId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [cancellingUnitId, setCancellingUnitId] = useState<string | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTableId, setSelectedTableId] = useState<string>('TAKEAWAY');
@@ -115,6 +144,10 @@ export function CafeWorkspace({
       setTables(snap.tables);
       setOrderUnits(snap.orderUnits);
       setBills(snap.bills);
+      setCashShifts(snap.cashShifts);
+      setOpenShift(snap.openShift);
+      setAcceptingOrders(snap.acceptingOrders);
+      setDailySummary(snap.dailySummary);
       setOrderRequests(snap.orderRequests.filter(order => order.state === 'REQUESTED'));
       setServiceRequests(snap.serviceRequests.filter(request => ['OPEN', 'ACKNOWLEDGED'].includes(request.state)));
       receivedSnapshot.current = true;
@@ -277,6 +310,73 @@ export function CafeWorkspace({
     });
   }
 
+  async function openCashShift() {
+    const amountIdr = parseRupiahInput(openingFloatInput || '0');
+    if (amountIdr === null) {
+      setApiError('Modal kas awal harus berupa Rupiah bulat dan tidak negatif.');
+      return;
+    }
+    await runAction(async () => {
+      await client.openCashShift({ amountIdr });
+      setNotice('Shift kasir dibuka.');
+      setOpeningFloatInput('0');
+    });
+  }
+
+  const countedCashIdr = countedCashInput.trim() ? parseRupiahInput(countedCashInput) : null;
+  const closeVarianceIdr = openShift && countedCashIdr !== null ? countedCashIdr - openShift.expectedCashIdr : null;
+
+  async function closeCashShift() {
+    if (!openShift || countedCashIdr === null) {
+      setApiError('Masukkan nominal uang tunai fisik yang dihitung.');
+      return;
+    }
+    if (closeVarianceIdr !== null && closeVarianceIdr !== 0 && !closeShiftReason.trim()) {
+      setApiError('Selisih kas wajib disertai alasan penutupan shift.');
+      return;
+    }
+    const shiftId = openShift.id;
+    const reason = closeShiftReason.trim() || undefined;
+    await runAction(async () => {
+      await client.closeCashShift({ shiftId, countedCashIdr, reason });
+      setNotice('Shift kasir ditutup.');
+      setCountedCashInput('');
+      setCloseShiftReason('');
+    });
+  }
+
+  async function toggleOutletOrders() {
+    const next = !acceptingOrders;
+    await runAction(async () => {
+      await client.setOutletAcceptingOrders(next);
+      setNotice(next ? 'Outlet menerima pesanan baru.' : 'Outlet tidak menerima pesanan baru.');
+    });
+  }
+
+  async function rejectRequest(order: CafeOrderRequest) {
+    const reason = rejectReason.trim() || undefined;
+    await runAction(async () => {
+      await client.rejectOrderRequest({ orderRequestId: order.id, reason });
+      setNotice('Pesanan ditolak.');
+      setRejectingRequestId(null);
+      setRejectReason('');
+    });
+  }
+
+  async function cancelUnit(unit: CafeOrderUnit) {
+    const reason = cancelReason.trim();
+    if (!reason) {
+      setApiError('Alasan pembatalan item wajib diisi.');
+      return;
+    }
+    await runAction(async () => {
+      await client.cancelOrderUnit({ unitId: unit.id, reason, restockChoice: 'RESTOCK', issueRefundNow: false });
+      setNotice('Item dibatalkan. Nilai item dikreditkan ke tagihan terkait.');
+      setCancellingUnitId(null);
+      setCancelReason('');
+    });
+  }
+
   async function selectScannedTable() {
     if (!scanTableCode) return;
     setApiError(null);
@@ -295,6 +395,153 @@ export function CafeWorkspace({
 
   const busy = submitting || refreshNeeded;
   const editingLocked = busy || Boolean(pendingOrder.current);
+
+  const lastShift = cashShifts[0];
+  const summary = dailySummary ?? {
+    paidBillsCount: 0, totalRevenueIdr: 0, cashRevenueIdr: 0, nonCashRevenueIdr: 0,
+    openBillsCount: 0, openBillsBalanceIdr: 0, activeKitchenUnits: 0,
+  };
+
+  function renderShiftPanel() {
+    const inputStyle = {
+      padding: '8px 10px', borderRadius: '10px', border: '1px solid #e4e4e7',
+      background: '#ffffff', fontSize: '13px', minWidth: 0,
+    } as const;
+    const stat = (label: string, value: string) => (
+      <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '13px' }}>
+        <span style={{ color: '#71717a' }}>{label}</span>
+        <strong>{value}</strong>
+      </div>
+    );
+    return (
+      <section
+        aria-label="Shift kasir dan rekap harian"
+        style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '14px', borderRadius: '16px', border: '1px solid #e4e4e7', background: '#fafaf9' }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: '14px' }}>Shift Kasir</strong>
+          <span style={{
+            fontSize: '12px', fontWeight: 700, padding: '4px 10px', borderRadius: '999px',
+            background: openShift ? '#dcfce7' : '#fee2e2', color: openShift ? '#166534' : '#991b1b',
+          }}>
+            {openShift ? 'Shift Terbuka' : 'Shift Belum Dibuka'}
+          </span>
+        </div>
+
+        {!openShift && (
+          <div role="alert" style={{ padding: '10px 12px', borderRadius: '12px', background: '#fef3c7', color: '#92400e', fontSize: '13px' }}>
+            Shift Belum Dibuka — pembayaran tunai tidak dapat diterima sebelum shift kasir dibuka.
+            {canCashShift ? ' Buka shift di bawah ini untuk mulai menerima pembayaran tunai.' : ' Minta kasir membuka shift terlebih dahulu.'}
+          </div>
+        )}
+
+        {openShift ? (
+          <>
+            <div style={{ display: 'grid', gap: '6px' }}>
+              {stat('Modal kas awal', formatIdr(openShift.openingFloatIdr))}
+              {stat('Penerimaan tunai shift ini', formatIdr(openShift.cashReceiptsIdr))}
+              {stat('Kas diharapkan', formatIdr(openShift.expectedCashIdr))}
+              {openShift.operatorName ? stat('Dibuka oleh', openShift.operatorName) : null}
+            </div>
+            {canCashShift ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px dashed #d4d4d8', paddingTop: '10px' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
+                  Uang tunai terhitung (Rp)
+                  <input
+                    type="text" inputMode="numeric" aria-label="Uang tunai terhitung saat tutup shift"
+                    placeholder={String(openShift.expectedCashIdr)}
+                    value={countedCashInput}
+                    onChange={(e) => setCountedCashInput(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+                {closeVarianceIdr !== null && (
+                  <div role="status" style={{ fontSize: '13px', color: closeVarianceIdr === 0 ? '#166534' : '#991b1b' }}>
+                    Selisih dari kas diharapkan: {formatIdr(closeVarianceIdr)}
+                    {closeVarianceIdr === 0 ? ' (sesuai perhitungan)' : ' — alasan wajib diisi.'}
+                  </div>
+                )}
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
+                  Alasan selisih / catatan tutup shift
+                  <input
+                    type="text" aria-label="Alasan selisih tutup shift" maxLength={240}
+                    value={closeShiftReason}
+                    onChange={(e) => setCloseShiftReason(e.target.value)}
+                    placeholder="Wajib bila ada selisih kas"
+                    style={inputStyle}
+                  />
+                </label>
+                <button
+                  type="button" disabled={busy} onClick={() => void closeCashShift()}
+                  className="cafe-secondary-action"
+                  style={{ alignSelf: 'flex-start' }}
+                >
+                  Tutup Shift Kasir
+                </button>
+              </div>
+            ) : (
+              <p style={{ margin: 0, fontSize: '13px', color: '#71717a' }}>Penutupan shift dilakukan oleh kasir yang bertugas.</p>
+            )}
+          </>
+        ) : (
+          <>
+            {!openShift && lastShift?.state === 'CLOSED' && (
+              <div style={{ fontSize: '13px', color: '#71717a' }}>
+                Shift terakhir ditutup
+                {lastShift.countedCashIdr != null ? ` · terhitung ${formatIdr(lastShift.countedCashIdr)}` : ''}
+                {lastShift.varianceIdr !== null && lastShift.varianceIdr !== undefined ? ` · selisih ${formatIdr(lastShift.varianceIdr)}` : ''}
+              </div>
+            )}
+            {canCashShift ? (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'end' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
+                  Modal kas awal (Rp)
+                  <input
+                    type="text" inputMode="numeric" aria-label="Modal kas awal shift"
+                    value={openingFloatInput}
+                    onChange={(e) => setOpeningFloatInput(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+                <button
+                  type="button" disabled={busy} onClick={() => void openCashShift()}
+                  style={{ padding: '8px 14px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Buka Shift Kasir
+                </button>
+              </div>
+            ) : (
+              <p style={{ margin: 0, fontSize: '13px', color: '#71717a' }}>Pembukaan shift dilakukan oleh kasir yang bertugas.</p>
+            )}
+          </>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', borderTop: '1px dashed #d4d4d8', paddingTop: '10px' }}>
+          <span style={{ fontSize: '13px' }}>
+            <strong>Kontrol Pesanan Outlet:</strong>{' '}
+            {acceptingOrders ? 'Outlet menerima pesanan' : 'Outlet tidak menerima pesanan baru'}
+          </span>
+          {canOutletControl ? (
+            <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void toggleOutletOrders()}>
+              {acceptingOrders ? 'Tutup Pesanan' : 'Buka Pesanan'}
+            </button>
+          ) : (
+            <span style={{ fontSize: '12px', color: '#71717a' }}>Hanya pemilik, admin, atau manajer yang dapat mengubah status ini.</span>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px dashed #d4d4d8', paddingTop: '10px' }}>
+          <strong style={{ fontSize: '13px' }}>Rekap Shift / Ringkasan Harian</strong>
+          {stat('Tagihan lunas', String(summary.paidBillsCount))}
+          {stat('Total pendapatan diterima', formatIdr(summary.totalRevenueIdr))}
+          {stat('Tunai', formatIdr(summary.cashRevenueIdr))}
+          {stat('Non-tunai', formatIdr(summary.nonCashRevenueIdr))}
+          {stat('Tagihan terbuka', `${summary.openBillsCount} · saldo ${formatIdr(summary.openBillsBalanceIdr)}`)}
+          {stat('Unit dapur aktif', String(summary.activeKitchenUnits))}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
@@ -355,6 +602,34 @@ export function CafeWorkspace({
           >
             {roleNames[roleLabel] ?? roleLabel}
           </span>
+          <span
+            aria-label={acceptingOrders ? 'Outlet menerima pesanan' : 'Outlet tidak menerima pesanan baru'}
+            style={{
+              fontSize: '12px',
+              fontWeight: 600,
+              padding: '4px 10px',
+              borderRadius: '999px',
+              border: '1px solid #e4e4e7',
+              background: acceptingOrders ? '#dcfce7' : '#fee2e2',
+              color: acceptingOrders ? '#166534' : '#991b1b',
+            }}
+          >
+            {acceptingOrders ? 'Pesanan: Buka' : 'Pesanan: Tutup'}
+          </span>
+          <span
+            aria-label={openShift ? 'Shift kasir terbuka' : 'Shift kasir belum dibuka'}
+            style={{
+              fontSize: '12px',
+              fontWeight: 600,
+              padding: '4px 10px',
+              borderRadius: '999px',
+              border: '1px solid #e4e4e7',
+              background: openShift ? '#dcfce7' : '#fef3c7',
+              color: openShift ? '#166534' : '#92400e',
+            }}
+          >
+            {openShift ? 'Shift: Terbuka' : 'Shift: Belum Dibuka'}
+          </span>
         </div>
       </header>
 
@@ -407,11 +682,38 @@ export function CafeWorkspace({
         <div style={{ display: 'grid', gap: 10 }}>
           {orderRequests.length === 0 && <p>Belum ada pesanan yang menunggu.</p>}
           {orderRequests.map(order => (
-            <div key={order.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <span>{order.customerName} · {order.tableLabel}</span>
-              <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
-                await client.acceptOrderRequest({ orderRequestId: order.id });
-              })}>Terima pesanan</button>
+            <div key={order.id} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <span>{order.customerName} · {order.tableLabel}</span>
+                <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
+                    await client.acceptOrderRequest({ orderRequestId: order.id });
+                  })}>Terima pesanan</button>
+                  {canRejectRequest && rejectingRequestId !== order.id && (
+                    <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => { setRejectingRequestId(order.id); setRejectReason(''); }}>
+                      Tolak pesanan
+                    </button>
+                  )}
+                </span>
+              </div>
+              {canRejectRequest && rejectingRequestId === order.id && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }} role="group" aria-label={`Konfirmasi menolak pesanan ${order.customerName}`}>
+                  <input
+                    type="text" maxLength={240} autoFocus
+                    aria-label={`Alasan menolak pesanan ${order.customerName}`}
+                    placeholder="Alasan penolakan (opsional)"
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    style={{ padding: '8px 10px', borderRadius: '10px', border: '1px solid #e4e4e7', fontSize: '13px', flex: '1 1 14rem', minWidth: 0 }}
+                  />
+                  <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void rejectRequest(order)}>
+                    Ya, tolak pesanan
+                  </button>
+                  <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => { setRejectingRequestId(null); setRejectReason(''); }}>
+                    Batal
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -435,6 +737,8 @@ export function CafeWorkspace({
       {loading && <div style={{ fontSize: '13px', color: '#71717a' }}>Menyinkronkan data outlet...</div>}
 
       {!loading && activeTab === 'kasir' && (
+        <>
+        {renderShiftPanel()}
         <div className="cafe-order-layout">
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <input
@@ -537,6 +841,7 @@ export function CafeWorkspace({
             </button>
           </div>
         </div>
+        </>
       )}
 
       {!loading && activeTab === 'dapur' && (
@@ -548,6 +853,9 @@ export function CafeWorkspace({
               <div key={unit.id} data-order-unit={unit.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ fontSize: '13px', fontWeight: 700 }}>{unit.itemName}</div>
                 <div style={{ fontSize: '12px', color: '#71717a' }}>Status: {unit.fulfillmentStatus}</div>
+                {(unit.customerName || unit.tableLabel) && (
+                  <div style={{ fontSize: '12px', color: '#71717a' }}>{unit.customerName || 'Tamu'}{unit.tableLabel ? ` · ${unit.tableLabel}` : ''}</div>
+                )}
                 <div style={{ display: 'flex', gap: '6px' }}>
                   {unit.fulfillmentStatus === 'QUEUED' && (
                     <button type="button" disabled={busy} onClick={() => void transitionUnit(unit.id, 'PREPARING')} style={{ padding: '6px 10px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
@@ -565,6 +873,35 @@ export function CafeWorkspace({
                     </button>
                   )}
                 </div>
+                {canCancelUnit && ['HELD_FOR_PAYMENT', 'QUEUED', 'PREPARING', 'READY'].includes(unit.fulfillmentStatus) && cancellingUnitId !== unit.id && (
+                  <button
+                    type="button" disabled={busy} className="cafe-secondary-action"
+                    style={{ alignSelf: 'flex-start' }}
+                    onClick={() => { setCancellingUnitId(unit.id); setCancelReason(''); }}
+                  >
+                    Batalkan item
+                  </button>
+                )}
+                {canCancelUnit && cancellingUnitId === unit.id && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} role="group" aria-label={`Konfirmasi membatalkan ${unit.itemName}`}>
+                    <input
+                      type="text" maxLength={240} autoFocus
+                      aria-label={`Alasan membatalkan ${unit.itemName}`}
+                      placeholder="Alasan pembatalan (wajib)"
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      style={{ padding: '8px 10px', borderRadius: '10px', border: '1px solid #e4e4e7', fontSize: '13px', minWidth: 0 }}
+                    />
+                    <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void cancelUnit(unit)}>
+                        Ya, batalkan item
+                      </button>
+                      <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => { setCancellingUnitId(null); setCancelReason(''); }}>
+                        Batal
+                      </button>
+                    </span>
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -600,6 +937,8 @@ export function CafeWorkspace({
       )}
 
       {!loading && activeTab === 'tagihan' && (
+        <>
+        {renderShiftPanel()}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(15rem, 100%), 1fr))', gap: '12px' }}>
           {bills.length === 0 ? (
             <div style={{ fontSize: '13px', color: '#71717a' }}>Tidak ada tagihan terbuka.</div>
@@ -607,21 +946,26 @@ export function CafeWorkspace({
             bills.map((bill) => (
               <div key={bill.id} style={{ padding: '14px', borderRadius: '14px', border: '1px solid #e4e4e7', background: '#fafaf9', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <div style={{ fontSize: '13px', fontWeight: 700 }}>{bill.customerName || 'Tamu'} · {bill.tableCode || 'Takeaway'}</div>
-                <div style={{ fontSize: '12px', color: '#71717a' }}>Sisa: {formatIdr(bill.balanceIdr)} ({bill.lifecycle})</div>
+                <div style={{ fontSize: '12px', color: '#71717a' }}>Sisa: {formatIdr(bill.balanceIdr)} ({bill.lifecycle}{bill.paymentState ? ` · ${bill.paymentState}` : ''})</div>
                 {bill.balanceIdr > 0 && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void payBillCash(bill)}
-                    style={{ marginTop: '4px', padding: '6px 12px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
-                  >
-                    Terima Tunai & Cetak Struk
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy || !openShift}
+                      title={openShift ? undefined : 'Buka shift kasir terlebih dahulu'}
+                      onClick={() => void payBillCash(bill)}
+                      style={{ marginTop: '4px', padding: '6px 12px', borderRadius: '999px', border: 'none', background: '#18181b', color: '#fff', fontSize: '12px', fontWeight: 600, cursor: busy || !openShift ? 'not-allowed' : 'pointer', opacity: busy || !openShift ? 0.5 : 1 }}
+                    >
+                      Terima Tunai & Cetak Struk
+                    </button>
+                    {!openShift && <div style={{ fontSize: '12px', color: '#991b1b' }}>Buka shift kasir terlebih dahulu untuk menerima pembayaran tunai.</div>}
+                  </>
                 )}
               </div>
             ))
           )}
         </div>
+        </>
       )}
     </section>
   );

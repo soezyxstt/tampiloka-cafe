@@ -40,8 +40,13 @@ export function assertCommandAllowed(
   };
 
   const departureException = command === 'TABLE_OR_VISIT_ACTION' && payload.action === 'DEPART_VISIT_EXCEPTION';
+  // Rejecting a pending request and cancelling/refunding a unit are supervisory
+  // decisions, not day-to-day operational writes: command-rbac grants them to
+  // owner/admin/manager (reject also to cashier), so the read-only supervision
+  // gate must not contradict that matrix.
   if (context.surface === 'staff' && supervisesOperations(payload.actorRole) && operationalWrites.has(command)
-      && !(command === 'WAITLIST_ACTION' && payload.action === 'GET_STATUS')) {
+      && !(command === 'WAITLIST_ACTION' && payload.action === 'GET_STATUS')
+      && command !== 'REJECT_ORDER_REQUEST' && command !== 'CANCEL_UNIT_OR_REFUND') {
     throw new CapabilityError('READ_ONLY_ROLE', 'Bagian operasional ini hanya dapat dilihat oleh pemilik dan manajer.');
   }
   if (command === 'MENU_STOCK_ACTION' && context.surface === 'staff' && !supervisesOperations(payload.actorRole)) {

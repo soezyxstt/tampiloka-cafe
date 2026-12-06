@@ -1,8 +1,13 @@
 export {
+  billCustomerLabel,
   createCafeApiClient,
+  summarizeCafeDay,
   type CafeApiClientOptions,
   type CafeApiCommand,
+  type CafeBillReceipt,
   type CafeBillSummary,
+  type CafeCashShift,
+  type CafeDailySummary,
   type CafeMenuItem,
   type CafeOrderUnit,
   type CafeSnapshotData,

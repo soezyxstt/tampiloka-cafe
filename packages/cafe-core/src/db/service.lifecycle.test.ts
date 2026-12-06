@@ -390,6 +390,47 @@ test('full cafe lifecycle: isolated customer, cashier, kitchen, floor and except
       assert.equal((await state()).layoutVersions[0].status, 'PUBLISHED');
     });
 
+    await scenario('cash shift gate: PREPAY stays held until a shift is opened, then payment releases the kitchen and shift closes with variance', async () => {
+      const seeded = (await state()).cashShifts.find(shift => shift.state === 'OPEN')!;
+      await service.manageCashShift({ action: 'CLOSE_SHIFT', shiftId: seeded.id, countedCashIdr: seeded.expectedCashIdr, actorName: 'Cashier' });
+      const order = await sale({ mode: 'TAKEAWAY' });
+      assert.ok((await units(order.orderId)).every(unit => unit.fulfillmentStatus === 'HELD_FOR_PAYMENT'));
+      // Without an open shift the cash tender is refused and the kitchen stays blocked.
+      await assert.rejects(pay(order.billId), /Tidak ada shift kasir yang terbuka/);
+      assert.ok((await units(order.orderId)).every(unit => unit.fulfillmentStatus === 'HELD_FOR_PAYMENT'));
+      const opened = await service.manageCashShift({ action: 'OPEN_SHIFT', amountIdr: 100000, actorName: 'Cashier Uji' });
+      assert.equal(opened.state, 'OPEN'); assert.equal(opened.expectedCashIdr, 100000);
+      await pay(order.billId);
+      assert.ok((await units(order.orderId)).every(unit => unit.fulfillmentStatus === 'QUEUED'));
+      await service.transitionOrderUnits({ unitIds: (await units(order.orderId)).map(unit => unit.id), targetStatus: 'PREPARING', actorName: 'Kitchen', actorRole: 'KITCHEN' });
+      const open = (await state()).cashShifts.find(shift => shift.state === 'OPEN')!;
+      assert.equal(open.cashReceiptsIdr, order.quote.totalIdr);
+      assert.equal(open.expectedCashIdr, 100000 + order.quote.totalIdr);
+      await assert.rejects(service.manageCashShift({ action: 'CLOSE_SHIFT', shiftId: open.id, countedCashIdr: open.expectedCashIdr - 1000, actorName: 'Cashier Uji' }), /Selisih kas wajib/);
+      const closed = await service.manageCashShift({ action: 'CLOSE_SHIFT', shiftId: open.id, countedCashIdr: open.expectedCashIdr - 1000, reason: 'Selisih dihitung ulang kasir', actorName: 'Cashier Uji' });
+      assert.equal(closed.state, 'CLOSED'); assert.equal(closed.varianceIdr, -1000);
+      assert.equal((await state()).cashShifts.find(shift => shift.id === open.id)?.state, 'CLOSED');
+    });
+
+    await scenario('outlet order acceptance toggle blocks new quotes while closed and reopens cleanly', async () => {
+      const pending = await request();
+      await service.rejectOrderRequestByStaff({ orderRequestId: pending.requestId, reason: 'Tamu membatalkan pesanan', actorName: 'Cashier' });
+      assert.equal((await state()).orderRequests.find(row => row.id === pending.requestId)?.state, 'REJECTED');
+      const closed = await service.updateOutletSettingsOrPromoOrFeedback({ action: 'UPDATE_OUTLET_POLICY', acceptingOrders: false });
+      assert.equal((closed as any).acceptingOrders, false);
+      assert.equal((await state()).outlet.acceptingOrders, false);
+      await assert.rejects(request(), /tidak menerima pesanan baru/);
+      await assert.rejects(service.updateOutletSettingsOrPromoOrFeedback({ action: 'UPDATE_OUTLET_POLICY', acceptingOrders: 'yes' as any }), errorCode('INVALID_POLICY_FLAG'));
+      await service.updateOutletSettingsOrPromoOrFeedback({ action: 'UPDATE_OUTLET_POLICY', acceptingOrders: true });
+      assert.equal((await state()).outlet.acceptingOrders, true);
+      const reopened = await request();
+      assert.equal((await state()).orderRequests.find(row => row.id === reopened.requestId)?.state, 'REQUESTED');
+      const accepted = await service.acceptOrderRequestByStaff({ orderRequestId: reopened.requestId, actorName: 'Cashier', actorRole: 'CASHIER' });
+      const cancelled = await cancel((await units(accepted.orderId!))[0].id, false);
+      assert.ok(cancelled.creditAmountIdr > 0);
+      assert.equal((await units(accepted.orderId!))[0].fulfillmentStatus, 'CANCELLED');
+    });
+
     await scenario('invalid payment policies and fractional or excessive cash movements fail before mutation', async () => {
       await assert.rejects(service.updateOutletSettingsOrPromoOrFeedback({ action: 'UPDATE_OUTLET_POLICY', paymentPolicy: 'FREE' as any }), errorCode('INVALID_PAYMENT_POLICY'));
       await assert.rejects(service.updateOutletSettingsOrPromoOrFeedback({ action: 'UPDATE_OUTLET_POLICY', taxBps: Number.NaN }), errorCode('INVALID_RATE'));
