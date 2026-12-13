@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { ShoppingBag, Store } from 'lucide-react';
 import { DemoToolbarShell } from '@tampiloka/ui-core/demo';
-import { KafeWorkspace, type WorkspaceView } from '@tampiloka/cafe-core/components/cafe/kafe-workspace';
+import type { WorkspaceView } from '@tampiloka/cafe-core/components/cafe/kafe-workspace';
+
+const KafeWorkspace = lazy(() =>
+  import('@tampiloka/cafe-core/components/cafe/kafe-workspace').then((mod) => ({ default: mod.KafeWorkspace }))
+);
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@tampiloka/cafe-core/components/ui/select';
 import { cafeConfig, hasStaffModules, isModuleEnabled, THEMES, type ThemeId } from './config';
 import { DEMOS, PRIMARY_DEMOS, demoNavigationPath, demoNavigationUrl, localizeDemo } from './manifest';
@@ -282,7 +286,7 @@ export default function DemoWorkspace({ demo, initialGuideView }: { demo: DemoPr
     />
     {error ? <main className="demo-loading" role="alert"><h1>{t('Halaman belum dapat dibuka', 'Page unavailable')}</h1><p>{error}</p><button type="button" onClick={() => location.reload()}>{t('Coba lagi', 'Try again')}</button><a href={gallery}>{t('Lihat template lain', 'View other templates')}</a></main>
       : prepared ? showTableEntry ? <TableEntry tables={prepared.snapshot.tables} theme={theme} staffId={demoStaffId} onBrowseMenu={() => setBrowsingWithoutTable(true)} />
-      : <KafeWorkspace initialSnapshot={prepared.snapshot} initialView={prepared.view} initialTableId={isTableRoute || prepared.billId ? prepared.tableId : undefined} initialBillId={prepared.billId} demoStaffId={demoStaffId} onViewChange={viewChanged} />
+      : <Suspense fallback={<main className="demo-loading" aria-live="polite"><span className="demo-spinner" /><h1>{activeView === 'staf' ? t('Menyiapkan ruang kerja…', 'Preparing workspace…') : t('Menyiapkan menu…', 'Preparing menu…')}</h1></main>}><KafeWorkspace initialSnapshot={prepared.snapshot} initialView={prepared.view} initialTableId={isTableRoute || prepared.billId ? prepared.tableId : undefined} initialBillId={prepared.billId} demoStaffId={demoStaffId} onViewChange={viewChanged} /></Suspense>
       : <main className="demo-loading" aria-live="polite"><span className="demo-spinner" /><h1>{activeView === 'staf' ? t('Menyiapkan ruang kerja…', 'Preparing workspace…') : t('Menyiapkan menu…', 'Preparing menu…')}</h1></main>}
     <LanguageToggle floating />
   </div>;

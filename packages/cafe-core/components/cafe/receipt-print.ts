@@ -1,5 +1,11 @@
 import { billLocation, billOwnerName, groupBillUnits } from './bill-display.ts';
 
+const RECEIPT_IDR_FORMATTER = new Intl.NumberFormat('id-ID', {
+  style: 'currency',
+  currency: 'IDR',
+  maximumFractionDigits: 0,
+});
+
 export function printBillReceipt(bill: any, snapshot: any, language: 'id' | 'en', timeZone: string) {
   const receiptWindow = window.open('', '_blank', 'width=440,height=760');
   if (!receiptWindow) throw new Error(language === 'id' ? 'Izinkan jendela cetak di browser, lalu coba lagi.' : 'Allow the print window in your browser, then try again.');
@@ -14,7 +20,7 @@ export function printBillReceipt(bill: any, snapshot: any, language: 'id' | 'en'
   doc.head.append(style);
   const text = (value: string, tag = 'p') => { const el = doc.createElement(tag); el.textContent = value; doc.body.append(el); };
   const methodLabel = (method: string) => ({ CASH: t('Tunai', 'Cash'), QRIS: 'QRIS', VIRTUAL_ACCOUNT: 'Virtual Account', MANUAL_TRANSFER: t('Transfer bank', 'Bank transfer'), EXTERNAL_COUNTER: t('Kasir', 'Counter') }[method] || method);
-  const row = (label: string, amount: number) => { const normalized = Number.isFinite(Number(amount)) ? Number(amount) || 0 : 0; const el = doc.createElement('p'); el.className = 'row'; const name = doc.createElement('span'), value = doc.createElement('span'); name.textContent = label; value.textContent = new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0}).format(normalized); el.append(name,value); doc.body.append(el); };
+  const row = (label: string, amount: number) => { const normalized = Number.isFinite(Number(amount)) ? Number(amount) || 0 : 0; const el = doc.createElement('p'); el.className = 'row'; const name = doc.createElement('span'), value = doc.createElement('span'); name.textContent = label; value.textContent = RECEIPT_IDR_FORMATTER.format(normalized); el.append(name,value); doc.body.append(el); };
   text(snapshot.outlet?.name || 'Cafe', 'h1'); text(snapshot.outlet?.address || '');
   text(`#${bill.id.slice(-8).toUpperCase()} · ${billOwnerName(bill)}`);
   text(billLocation(bill, snapshot.visits || [], t)); doc.body.append(doc.createElement('hr'));

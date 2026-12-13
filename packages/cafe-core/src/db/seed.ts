@@ -63,9 +63,29 @@ export const DEFAULT_OUTLET_ID =
     ? `outlet_${cafeConfig.venue.outletSlug}`
     : 'outlet_meranti_bdg';
 export const DEFAULT_OUTLET_SLUG = cafeConfig.venue.outletSlug;
-export function getBusinessDate(now = new Date()): string {
+export function getBusinessDate(
+  now = new Date(),
+  options?: { timezone?: string; businessCutoff?: string },
+): string {
+  const timeZone = options?.timezone || cafeConfig.timezone;
+  const cutoff = options?.businessCutoff || '00:00';
+  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(cutoff) && cutoff !== '00:00') {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const day = `${get('year')}-${get('month')}-${get('day')}`;
+    if (`${get('hour')}:${get('minute')}` >= cutoff) return day;
+    return new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  }
   return new Intl.DateTimeFormat('en-CA', {
-    timeZone: cafeConfig.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(now);
 }
 export const TODAY_BUSINESS_DATE = getBusinessDate();

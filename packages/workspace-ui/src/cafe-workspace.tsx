@@ -9,6 +9,7 @@ import {
   type CafeOrderUnit,
   type CafeOrderRequest,
   type CafeServiceRequest,
+  type CafeSnapshotData,
   type CafeTable,
 } from './client.js';
 
@@ -41,12 +42,14 @@ const roleNames: Record<string, string> = {
   kitchen: 'Dapur', staff: 'Staf', viewer: 'Pembaca',
 };
 
+const IDR_FORMATTER = new Intl.NumberFormat('id-ID', {
+  style: 'currency',
+  currency: 'IDR',
+  maximumFractionDigits: 0,
+});
+
 function formatIdr(amount: number): string {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(amount);
+  return IDR_FORMATTER.format(amount);
 }
 
 /** Parse staff-typed Rupiah input ("100000" / "100.000") into a safe integer, or null when invalid. */
@@ -108,8 +111,13 @@ export function CafeWorkspace({
   const canCancelUnit = ['owner', 'admin', 'manager'].includes(actorRole);
   const receivedSnapshot = useRef(false);
   const actionInFlight = useRef(false);
+  const snapshotSeq = useRef(0);
+  const pollAbort = useRef<AbortController | null>(null);
   const pendingOrder = useRef<Parameters<typeof client.submitOrderRequest>[0] | null>(null);
   const paymentKeys = useRef(new Map<string, { key: string; amount: number }>());
+  const outletIdentity = `${apiBaseUrl}|${outletSlug}|${coreOutletId ?? ''}|${serviceInstanceId ?? ''}`;
+  const prevOutletIdentity = useRef(outletIdentity);
+  const prevOpenShiftId = useRef<string | null | undefined>(undefined);
   const [menuItems, setMenuItems] = useState<CafeMenuItem[]>([]);
   const [tables, setTables] = useState<CafeTable[]>([]);
   const [orderUnits, setOrderUnits] = useState<CafeOrderUnit[]>([]);
@@ -120,10 +128,12 @@ export function CafeWorkspace({
   const [cashShifts, setCashShifts] = useState<CafeCashShift[]>([]);
   const [openShift, setOpenShift] = useState<CafeCashShift | null>(null);
   const [acceptingOrders, setAcceptingOrders] = useState(true);
+  const [cashVarianceThresholdIdr, setCashVarianceThresholdIdr] = useState(20000);
   const [dailySummary, setDailySummary] = useState<CafeDailySummary | null>(null);
   const [openingFloatInput, setOpeningFloatInput] = useState('0');
   const [countedCashInput, setCountedCashInput] = useState('');
   const [closeShiftReason, setCloseShiftReason] = useState('');
+  const [closeShiftApprover, setCloseShiftApprover] = useState('');
   const [rejectingRequestId, setRejectingRequestId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [cancellingUnitId, setCancellingUnitId] = useState<string | null>(null);
@@ -135,37 +145,102 @@ export function CafeWorkspace({
   const [cart, setCart] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
 
+  const applySnapshot = useCallback((snap: CafeSnapshotData) => {
+    setResolvedOutletName(snap.outletName);
+    setMenuItems(snap.menuItems);
+    setTables(snap.tables);
+    setOrderUnits(snap.orderUnits);
+    setBills(snap.bills);
+    setCashShifts(snap.cashShifts);
+    setOpenShift(snap.openShift);
+    setAcceptingOrders(snap.acceptingOrders);
+    setCashVarianceThresholdIdr(snap.cashVarianceApprovalThresholdIdr);
+    setDailySummary(snap.dailySummary);
+    setOrderRequests(snap.orderRequests.filter(order => order.state === 'REQUESTED'));
+    setServiceRequests(snap.serviceRequests.filter(request => ['OPEN', 'ACKNOWLEDGED'].includes(request.state)));
+    receivedSnapshot.current = true;
+    setRefreshNeeded(false);
+    setApiError(null);
+  }, []);
+
+  useEffect(() => {
+    if (prevOutletIdentity.current === outletIdentity) return;
+    prevOutletIdentity.current = outletIdentity;
+    prevOpenShiftId.current = undefined;
+    pollAbort.current?.abort();
+    snapshotSeq.current += 1;
+    receivedSnapshot.current = false;
+    pendingOrder.current = null;
+    paymentKeys.current.clear();
+    setCart({});
+    setCustomerName('');
+    setSelectedTableId('TAKEAWAY');
+    setSearchQuery('');
+    setOpeningFloatInput('0');
+    setCountedCashInput('');
+    setCloseShiftReason('');
+    setCloseShiftApprover('');
+    setRejectingRequestId(null);
+    setRejectReason('');
+    setCancellingUnitId(null);
+    setCancelReason('');
+    setNotice(null);
+    setApiError(null);
+    setRefreshNeeded(false);
+    setResolvedOutletName(outletName);
+  }, [outletIdentity, outletName]);
+
+  const currentOpenShiftId = openShift?.id ?? null;
+  useEffect(() => {
+    if (prevOpenShiftId.current === undefined) {
+      prevOpenShiftId.current = currentOpenShiftId;
+      return;
+    }
+    if (prevOpenShiftId.current !== currentOpenShiftId) {
+      prevOpenShiftId.current = currentOpenShiftId;
+      setCountedCashInput('');
+      setCloseShiftReason('');
+      setCloseShiftApprover('');
+      setOpeningFloatInput('0');
+    }
+  }, [currentOpenShiftId]);
+
   const fetchSnapshot = useCallback(async () => {
     if (!receivedSnapshot.current) setLoading(true);
+    pollAbort.current?.abort();
+    const controller = new AbortController();
+    pollAbort.current = controller;
+    const seq = ++snapshotSeq.current;
     try {
-      const snap = await client.getStaffSnapshot();
-      setResolvedOutletName(snap.outletName);
-      setMenuItems(snap.menuItems);
-      setTables(snap.tables);
-      setOrderUnits(snap.orderUnits);
-      setBills(snap.bills);
-      setCashShifts(snap.cashShifts);
-      setOpenShift(snap.openShift);
-      setAcceptingOrders(snap.acceptingOrders);
-      setDailySummary(snap.dailySummary);
-      setOrderRequests(snap.orderRequests.filter(order => order.state === 'REQUESTED'));
-      setServiceRequests(snap.serviceRequests.filter(request => ['OPEN', 'ACKNOWLEDGED'].includes(request.state)));
-      receivedSnapshot.current = true;
-      setRefreshNeeded(false);
+      const snap = await client.getStaffSnapshot({ signal: controller.signal });
+      if (seq !== snapshotSeq.current) return;
+      applySnapshot(snap);
     } catch (err) {
+      if (controller.signal.aborted && seq !== snapshotSeq.current) return;
+      if (seq !== snapshotSeq.current) return;
       setRefreshNeeded(true);
       setApiError(err instanceof Error ? err.message : 'Gagal memuat data Cafe');
     } finally {
-      setLoading(false);
+      if (pollAbort.current === controller) {
+        pollAbort.current = null;
+      }
+      if (seq === snapshotSeq.current) {
+        setLoading(false);
+      }
     }
-  }, [client]);
+  }, [applySnapshot, client]);
 
   useEffect(() => {
     void fetchSnapshot();
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && !actionInFlight.current) void fetchSnapshot();
+      if (!document.hidden && document.visibilityState === 'visible' && !actionInFlight.current) {
+        void fetchSnapshot();
+      }
     }, 15_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      pollAbort.current?.abort();
+    };
   }, [fetchSnapshot]);
 
   const filteredMenu = useMemo(() => {
@@ -204,16 +279,26 @@ export function CafeWorkspace({
     });
   }
 
-  async function runAction(action: () => Promise<void>) {
-    if (actionInFlight.current || refreshNeeded) return;
+  async function runAction(action: () => Promise<Record<string, unknown> | void>) {
+    if (actionInFlight.current) return;
+    if (refreshNeeded) {
+      setApiError('Koneksi terputus — muat ulang data outlet sebelum melanjutkan tindakan.');
+      return;
+    }
     actionInFlight.current = true;
+    pollAbort.current?.abort();
     setSubmitting(true);
     setApiError(null);
     setNotice(null);
     try {
-      await action();
+      const returnedSnapshot = await action();
+      if (returnedSnapshot && typeof returnedSnapshot === 'object' && !Array.isArray(returnedSnapshot)) {
+        snapshotSeq.current += 1;
+        applySnapshot(client.parseSnapshot(returnedSnapshot));
+      } else {
+        await fetchSnapshot();
+      }
       onActionConfirmed?.();
-      await fetchSnapshot();
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Operasi belum dapat dikonfirmasi.');
     } finally {
@@ -222,18 +307,23 @@ export function CafeWorkspace({
     }
   }
 
-  async function printConfirmed(payload: CafeReceiptPayload, message: string) {
+  function printConfirmedAsync(payload: CafeReceiptPayload, message: string) {
     setNotice(message);
     if (!onPrintReceipt) return;
-    try {
-      await onPrintReceipt(payload);
-    } catch {
-      setNotice(message + ' Struk belum bisa dicetak.');
-    }
+    void Promise.resolve()
+      .then(() => onPrintReceipt(payload))
+      .catch(() => {
+        setNotice(message + ' Struk belum bisa dicetak.');
+      });
   }
 
   async function submitRealPosOrder() {
     if (cartLines.length === 0 && !pendingOrder.current) return;
+    let receiptToPrint: CafeReceiptPayload | null = null;
+    const linesSnapshot = cartLines.map(({ item, qty, lineTotal }) => ({
+      label: `${qty}x ${item.name}`,
+      amountIdr: lineTotal,
+    }));
     await runAction(async () => {
       const mode = selectedTableId === 'TAKEAWAY' ? 'TAKEAWAY' : 'DINE_IN';
       if (!pendingOrder.current) {
@@ -258,13 +348,26 @@ export function CafeWorkspace({
         };
       }
       const submitted = await client.submitOrderRequest(pendingOrder.current).catch(error => {
-        if (error instanceof CafeCommandError && error.status === 409 && error.code === 'QUOTE_EXPIRED') {
+        if (
+          error instanceof CafeCommandError &&
+          error.status === 409 &&
+          (error.code === 'QUOTE_EXPIRED' || error.code === 'QUOTE_CHANGED')
+        ) {
           pendingOrder.current = null;
         }
         throw error;
       });
       if (!submitted.result.orderRequestId) throw new Error('Pengiriman pesanan belum dapat dikonfirmasi.');
-      const accepted = await client.acceptOrderRequest({ orderRequestId: submitted.result.orderRequestId });
+      const accepted = await client.acceptOrderRequest({ orderRequestId: submitted.result.orderRequestId }).catch(error => {
+        if (
+          error instanceof CafeCommandError &&
+          (error.code === 'REQUEST_EXPIRED' ||
+            (error.status === 409 && (error.code === 'QUOTE_EXPIRED' || error.code === 'QUOTE_CHANGED')))
+        ) {
+          pendingOrder.current = null;
+        }
+        throw error;
+      });
       if (accepted.result.state !== 'ACCEPTED' || !accepted.result.orderId) {
         throw new Error('Penerimaan pesanan belum dapat dikonfirmasi.');
       }
@@ -273,41 +376,55 @@ export function CafeWorkspace({
       setCustomerName('');
       setNotice('Pesanan diterima.');
       if (typeof accepted.result.totalIdr === 'number') {
-        await printConfirmed({
-          title: `Struk ${resolvedOutletName}`, orderId: accepted.result.orderId,
-          outletName: resolvedOutletName, lines: cartLines.map(({ item, qty, lineTotal }) => ({
-            label: `${qty}x ${item.name}`, amountIdr: lineTotal,
-          })),
+        receiptToPrint = {
+          title: `Struk ${resolvedOutletName}`,
+          orderId: accepted.result.orderId,
+          outletName: resolvedOutletName,
+          lines: linesSnapshot,
           totalIdr: accepted.result.totalIdr,
-        }, 'Pesanan diterima.');
+        };
       }
       if (onNotify) void Promise.resolve(onNotify({
         title: 'Pesanan diterima', body: resolvedOutletName,
       })).catch(() => undefined);
+      return accepted.snapshot;
     });
+    if (receiptToPrint) {
+      printConfirmedAsync(receiptToPrint, 'Pesanan diterima.');
+    }
   }
 
   async function transitionUnit(unitId: string, targetStatus: 'PREPARING' | 'READY' | 'DELIVERED' | 'PICKED_UP') {
     await runAction(async () => {
-      await client.transitionOrderUnits({ unitIds: [unitId], targetStatus });
+      const { snapshot } = await client.transitionOrderUnits({ unitIds: [unitId], targetStatus });
+      return snapshot;
     });
   }
 
   async function payBillCash(bill: CafeBillSummary) {
+    let receiptToPrint: CafeReceiptPayload | null = null;
     await runAction(async () => {
       const payment = paymentKeys.current.get(bill.id) ?? { key: crypto.randomUUID(), amount: bill.balanceIdr };
       paymentKeys.current.set(bill.id, payment);
-      const { result } = await client.recordBillPayment({
+      const { result, snapshot } = await client.recordBillPayment({
         billId: bill.id, amountIdr: payment.amount, method: 'CASH', idempotencyKey: payment.key,
       });
       paymentKeys.current.delete(bill.id);
       if (result.receiptId) {
-        await printConfirmed({
-          title: `Struk ${resolvedOutletName}`, orderId: bill.id, outletName: resolvedOutletName,
-          lines: [{ label: 'Pembayaran tunai', amountIdr: payment.amount }], totalIdr: payment.amount,
-        }, 'Pembayaran tercatat.');
+        receiptToPrint = {
+          title: `Struk ${resolvedOutletName}`,
+          orderId: bill.id,
+          outletName: resolvedOutletName,
+          lines: [{ label: 'Pembayaran tunai', amountIdr: payment.amount }],
+          totalIdr: payment.amount,
+        };
+        setNotice('Pembayaran tercatat.');
       }
+      return snapshot;
     });
+    if (receiptToPrint) {
+      printConfirmedAsync(receiptToPrint, 'Pembayaran tercatat.');
+    }
   }
 
   async function openCashShift() {
@@ -317,14 +434,16 @@ export function CafeWorkspace({
       return;
     }
     await runAction(async () => {
-      await client.openCashShift({ amountIdr });
+      const { snapshot } = await client.openCashShift({ amountIdr });
       setNotice('Shift kasir dibuka.');
       setOpeningFloatInput('0');
+      return snapshot;
     });
   }
 
   const countedCashIdr = countedCashInput.trim() ? parseRupiahInput(countedCashInput) : null;
   const closeVarianceIdr = openShift && countedCashIdr !== null ? countedCashIdr - openShift.expectedCashIdr : null;
+  const needsCloseApprover = closeVarianceIdr !== null && Math.abs(closeVarianceIdr) > cashVarianceThresholdIdr;
 
   async function closeCashShift() {
     if (!openShift || countedCashIdr === null) {
@@ -335,31 +454,40 @@ export function CafeWorkspace({
       setApiError('Selisih kas wajib disertai alasan penutupan shift.');
       return;
     }
+    const approverName = closeShiftApprover.trim() || undefined;
+    if (needsCloseApprover && !approverName) {
+      setApiError(`Selisih kas melebihi ${formatIdr(cashVarianceThresholdIdr)} dan wajib diisi nama penyelia yang menyetujui.`);
+      return;
+    }
     const shiftId = openShift.id;
     const reason = closeShiftReason.trim() || undefined;
     await runAction(async () => {
-      await client.closeCashShift({ shiftId, countedCashIdr, reason });
+      const { snapshot } = await client.closeCashShift({ shiftId, countedCashIdr, reason, approverName });
       setNotice('Shift kasir ditutup.');
       setCountedCashInput('');
       setCloseShiftReason('');
+      setCloseShiftApprover('');
+      return snapshot;
     });
   }
 
   async function toggleOutletOrders() {
     const next = !acceptingOrders;
     await runAction(async () => {
-      await client.setOutletAcceptingOrders(next);
+      const { snapshot } = await client.setOutletAcceptingOrders(next);
       setNotice(next ? 'Outlet menerima pesanan baru.' : 'Outlet tidak menerima pesanan baru.');
+      return snapshot;
     });
   }
 
   async function rejectRequest(order: CafeOrderRequest) {
     const reason = rejectReason.trim() || undefined;
     await runAction(async () => {
-      await client.rejectOrderRequest({ orderRequestId: order.id, reason });
+      const { snapshot } = await client.rejectOrderRequest({ orderRequestId: order.id, reason });
       setNotice('Pesanan ditolak.');
       setRejectingRequestId(null);
       setRejectReason('');
+      return snapshot;
     });
   }
 
@@ -370,10 +498,11 @@ export function CafeWorkspace({
       return;
     }
     await runAction(async () => {
-      await client.cancelOrderUnit({ unitId: unit.id, reason, restockChoice: 'RESTOCK', issueRefundNow: false });
+      const { snapshot } = await client.cancelOrderUnit({ unitId: unit.id, reason, restockChoice: 'RESTOCK', issueRefundNow: false });
       setNotice('Item dibatalkan. Nilai item dikreditkan ke tagihan terkait.');
       setCancellingUnitId(null);
       setCancelReason('');
+      return snapshot;
     });
   }
 
@@ -471,6 +600,18 @@ export function CafeWorkspace({
                     style={inputStyle}
                   />
                 </label>
+                {needsCloseApprover && (
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
+                    Nama penyelia persetujuan selisih (wajib untuk selisih &gt; {formatIdr(cashVarianceThresholdIdr)})
+                    <input
+                      type="text" aria-label="Nama penyelia persetujuan selisih kas" maxLength={120}
+                      value={closeShiftApprover}
+                      onChange={(e) => setCloseShiftApprover(e.target.value)}
+                      placeholder="Masukkan nama penyelia lain"
+                      style={inputStyle}
+                    />
+                  </label>
+                )}
                 <button
                   type="button" disabled={busy} onClick={() => void closeCashShift()}
                   className="cafe-secondary-action"
@@ -653,6 +794,35 @@ export function CafeWorkspace({
         ))}
       </nav>
 
+      {refreshNeeded && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            flexWrap: 'wrap',
+            padding: '10px 12px',
+            borderRadius: '12px',
+            border: '1px solid #fecaca',
+            background: '#fef2f2',
+            color: '#991b1b',
+            fontSize: '13px',
+          }}
+        >
+          <span>
+            Koneksi terputus — tindakan kasir dinonaktifkan sementara hingga data outlet berhasil dimuat ulang.
+          </span>
+          <button
+            type="button"
+            className="cafe-secondary-action"
+            onClick={() => void fetchSnapshot()}
+          >
+            Muat Ulang Sekarang
+          </button>
+        </div>
+      )}
       {apiError && <div role="alert" style={{ fontSize: 13, color: '#991b1b' }}>{apiError}</div>}
       {notice && <div role="status" style={{ fontSize: 13, color: '#166534' }}>{notice}</div>}
 
@@ -670,9 +840,10 @@ export function CafeWorkspace({
             return <div key={request.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
               <span>{request.tableLabel} · {label}</span>
               <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
-                await client.sendStaffCommand('SERVICE_REQUEST_ACTION', {
+                const { snapshot } = await client.sendStaffCommand('SERVICE_REQUEST_ACTION', {
                   requestId: request.id, action: acknowledge ? 'ACKNOWLEDGE' : 'RESOLVE',
                 });
+                return snapshot;
               })}>{acknowledge ? 'Tangani' : 'Tandai selesai'}</button>
             </div>;
           })}
@@ -687,7 +858,8 @@ export function CafeWorkspace({
                 <span>{order.customerName} · {order.tableLabel}</span>
                 <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
-                    await client.acceptOrderRequest({ orderRequestId: order.id });
+                    const { snapshot } = await client.acceptOrderRequest({ orderRequestId: order.id });
+                    return snapshot;
                   })}>Terima pesanan</button>
                   {canRejectRequest && rejectingRequestId !== order.id && (
                     <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => { setRejectingRequestId(order.id); setRejectReason(''); }}>
@@ -725,9 +897,10 @@ export function CafeWorkspace({
             <li key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>{item.name} · {formatIdr(item.priceIdr)} · {item.available ? 'Tersedia' : 'Tidak tersedia'}</span>
               {canManageMenu && <button type="button" disabled={busy} className="cafe-secondary-action" onClick={() => void runAction(async () => {
-                await client.sendStaffCommand('MENU_STOCK_ACTION', {
+                const { snapshot } = await client.sendStaffCommand('MENU_STOCK_ACTION', {
                   action: 'TOGGLE_SOLD_OUT', menuItemId: item.id, manualSoldOut: !item.manualSoldOut,
                 });
+                return snapshot;
               })}>{item.manualSoldOut ? 'Buka penjualan' : 'Tandai habis'}</button>}
             </li>
           ))}

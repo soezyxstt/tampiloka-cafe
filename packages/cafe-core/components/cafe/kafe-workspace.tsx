@@ -1,8 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CustomerApp } from './customer-app';
-import { StaffApp } from './staff-app';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DemoPaymentControls } from './demo-payment-controls';
 import { Button, DialogModal } from './ui-primitives';
 import { cafeConfig, hasStaffModules, isModuleEnabled, THEMES } from '../../src/config/cafe';
@@ -10,6 +8,29 @@ import { useCafeLanguage } from '../../lib/language';
 import { localizeSampleMenu } from '../../src/catalog/sample-menu';
 import { localizeSystemMessage } from '../../lib/system-messages';
 import { createSnapshotRefreshGate } from '../../lib/snapshot-refresh-gate';
+
+const CustomerApp = lazy(() => import('./customer-app').then((mod) => ({ default: mod.CustomerApp })));
+const StaffApp = lazy(() => import('./staff-app').then((mod) => ({ default: mod.StaffApp })));
+
+const FETCH_TIMEOUT_MS = 15_000;
+
+const TIME_FORMATTERS: Record<'id' | 'en', Intl.DateTimeFormat> = {
+  id: new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: cafeConfig.timezone }),
+  en: new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', timeZone: cafeConfig.timezone }),
+};
+
+function snapshotFingerprint(data: any): string {
+  if (!data || typeof data !== 'object') return '';
+  if (typeof data.version === 'string' || typeof data.version === 'number') {
+    return `v:${data.version}`;
+  }
+  try {
+    const { serverTime: _ignored, ...stable } = data;
+    return JSON.stringify(stable);
+  } catch {
+    return String(Date.now());
+  }
+}
 
 export type WorkspaceView = 'pelanggan' | 'staf';
 type CustomerContext = { tableId: string; principalId: string };
@@ -28,6 +49,7 @@ export function KafeWorkspace({ initialSnapshot, initialView = 'pelanggan', init
   const commandPending = useRef(false);
   const flushPeerRefresh = useRef<(() => void) | undefined>(undefined);
   const latestRequest = useRef(0);
+  const lastSnapshotFingerprint = useRef(snapshotFingerprint(initialSnapshot));
   const staticCatalog = initialSnapshot?.runtime?.mode === 'catalog';
 
   useEffect(() => {
@@ -43,16 +65,25 @@ export function KafeWorkspace({ initialSnapshot, initialView = 'pelanggan', init
     if (!silent) setBusy(true);
     const params = new URLSearchParams({ surface: view === 'staf' ? 'staff' : 'customer', table: context.current.tableId, principal: context.current.principalId });
     try {
-      const response = await fetch(`/api/v1/snapshot?${params}`, { cache: 'no-store' });
-      const json = await response.json();
+      const response = await fetch(`/api/v1/snapshot?${params}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      const json = await response.json().catch(() => null);
       if (!response.ok) throw new Error(localizeSystemMessage(json?.error?.message || t('Gagal memuat data.', 'Could not load data.'), language));
       if (request === latestRequest.current && json?.data) {
-        setSnapshot(json.data);
+        const nextFingerprint = snapshotFingerprint(json.data);
+        if (nextFingerprint !== lastSnapshotFingerprint.current) {
+          lastSnapshotFingerprint.current = nextFingerprint;
+          setSnapshot(json.data);
+        }
         setConnectionError('');
-        setLastUpdated(`${t('Diperbarui', 'Updated')} ${new Intl.DateTimeFormat(language === 'id' ? 'id-ID' : 'en', { hour: '2-digit', minute: '2-digit', timeZone: cafeConfig.timezone }).format(new Date())}`);
+        setLastUpdated(`${t('Diperbarui', 'Updated')} ${TIME_FORMATTERS[language === 'en' ? 'en' : 'id'].format(new Date())}`);
       }
     } catch (error) {
-      setConnectionError(error instanceof Error ? error.message : t('Koneksi terputus. Data terakhir tetap tersedia.', 'Connection lost. The latest data is still available.'));
+      if (request === latestRequest.current) {
+        setConnectionError(error instanceof Error ? error.message : t('Koneksi terputus. Data terakhir tetap tersedia.', 'Connection lost. The latest data is still available.'));
+      }
     } finally {
       if (!silent) setBusy(false);
     }
@@ -69,8 +100,11 @@ export function KafeWorkspace({ initialSnapshot, initialView = 'pelanggan', init
   useEffect(() => {
     if (staticCatalog) return;
     const timer = setInterval(() => {
-      if ((activeView === 'staf' || !document.hidden) && !commandPending.current) void loadSnapshot(activeView, true);
+      if (!document.hidden && !commandPending.current) void loadSnapshot(activeView, true);
     }, 8000);
+    const onVisibility = () => {
+      if (!document.hidden && !commandPending.current) void loadSnapshot(activeView, true);
+    };
     const online = () => { void loadSnapshot(activeView, true); };
     const offline = () => setConnectionError(t('Koneksi terputus. Keranjang Anda tetap tersimpan.', 'Connection lost. Your cart is still saved.'));
     const gate = createSnapshotRefreshGate(() => commandPending.current, () => { void loadSnapshot(activeView, true); });
@@ -80,11 +114,16 @@ export function KafeWorkspace({ initialSnapshot, initialView = 'pelanggan', init
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
     window.addEventListener('cafe:data-changed', dataChanged);
+    document.addEventListener('visibilitychange', onVisibility);
     // A peer may have committed after the initial snapshot but before this listener mounted.
     dataChanged();
     return () => {
       if (flushPeerRefresh.current === flush) flushPeerRefresh.current = undefined;
-      clearInterval(timer); window.removeEventListener('online', online); window.removeEventListener('offline', offline); window.removeEventListener('cafe:data-changed', dataChanged);
+      clearInterval(timer);
+      window.removeEventListener('online', online);
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('cafe:data-changed', dataChanged);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [activeView, loadSnapshot, staticCatalog, t]);
 
@@ -104,11 +143,15 @@ export function KafeWorkspace({ initialSnapshot, initialView = 'pelanggan', init
       const response = await fetch('/api/v1/snapshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         body: JSON.stringify({ command, payload, surface: activeView === 'staf' ? 'staff' : 'customer', tableId: context.current.tableId, principalId: context.current.principalId }),
       });
-      const json = await response.json();
+      const json = await response.json().catch(() => null);
       if (!response.ok) throw new Error(localizeSystemMessage(json?.error?.message || t('Permintaan gagal diproses.', 'Request failed.'), language));
-      if (json?.data?.snapshot) setSnapshot(json.data.snapshot);
+      if (json?.data?.snapshot) {
+        lastSnapshotFingerprint.current = snapshotFingerprint(json.data.snapshot);
+        setSnapshot(json.data.snapshot);
+      }
       setConnectionError('');
       return json?.data;
     } catch (error) {
@@ -140,7 +183,9 @@ export function KafeWorkspace({ initialSnapshot, initialView = 'pelanggan', init
       <DemoPaymentControls snapshot={snapshot} busy={busy} onCommand={executeCommand} />
     </DialogModal>}
     {connectionError && <div className="connection-notice" role="status"><span>{connectionError}</span><button type="button" disabled={busy} className="font-semibold underline" onClick={refreshSnapshot}>{t('Coba lagi', 'Try again')}</button><button type="button" aria-label={t('Tutup pemberitahuan', 'Dismiss notification')} onClick={() => setConnectionError('')}>×</button></div>}
-    {activeView === 'pelanggan' && isModuleEnabled('catalog') ? <CustomerApp snapshot={customerSnapshot} initialTableId={initialTableId} initialBillId={initialBillId} onContextChange={onContextChange} onOpenStaffPortal={!snapshot?.runtime?.demo && hasStaffModules() ? () => { window.location.assign(staffHref); } : undefined} onCommand={executeCommand} busy={busy} onRefresh={refreshSnapshot} /> : <StaffApp snapshot={snapshot} activeStaff={demoStaffId} explorationManaged={Boolean(demoStaffId)} onCommand={executeCommand} onRefresh={refreshSnapshot} lastUpdated={lastUpdated} busy={busy} initialSignedIn={Boolean(demoStaffId)} onBackToCustomer={!snapshot?.runtime?.demo && isModuleEnabled('catalog') ? () => { void switchView('pelanggan'); } : undefined} />}
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-sm text-[var(--muted-foreground)]">{t('Memuat ruang kerja…', 'Loading workspace…')}</div>}>
+      {activeView === 'pelanggan' && isModuleEnabled('catalog') ? <CustomerApp snapshot={customerSnapshot} initialTableId={initialTableId} initialBillId={initialBillId} onContextChange={onContextChange} onOpenStaffPortal={!snapshot?.runtime?.demo && hasStaffModules() ? () => { window.location.assign(staffHref); } : undefined} onCommand={executeCommand} busy={busy} onRefresh={refreshSnapshot} /> : <StaffApp snapshot={snapshot} activeStaff={demoStaffId} explorationManaged={Boolean(demoStaffId)} onCommand={executeCommand} onRefresh={refreshSnapshot} lastUpdated={lastUpdated} busy={busy} initialSignedIn={Boolean(demoStaffId)} onBackToCustomer={!snapshot?.runtime?.demo && isModuleEnabled('catalog') ? () => { void switchView('pelanggan'); } : undefined} />}
+    </Suspense>
   </div>;
 }
 

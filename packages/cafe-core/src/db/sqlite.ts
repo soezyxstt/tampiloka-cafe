@@ -30,7 +30,12 @@ export function sqliteSchema(): string[] {
       return `"${c.name}" ${sqliteType}${primary}${nullable}${unique}${def}`;
     });
     const create = `CREATE TABLE IF NOT EXISTS "${table.name}" (${columns.join(', ')})`;
-    const indexes = table.indexes.map(i => `CREATE ${i.config.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${i.config.name}" ON "${table.name}" (${i.config.columns.map((c: any) => `"${c.name}"`).join(', ')})`);
+    const indexes = table.indexes.map(i => {
+      const whereClause = i.config.where
+        ? ` WHERE ${i.config.where.queryChunks.map((chunk: any) => Array.isArray(chunk?.value) ? chunk.value.join('') : String(chunk)).join('')}`
+        : '';
+      return `CREATE ${i.config.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${i.config.name}" ON "${table.name}" (${i.config.columns.map((c: any) => `"${c.name}"`).join(', ')})${whereClause}`;
+    });
     return [create, ...indexes];
   });
 }

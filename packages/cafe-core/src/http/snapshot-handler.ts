@@ -12,6 +12,102 @@ import { publishOrderNotice } from './publish-order-notice.ts';
 import { validateCommandPayload } from '../contracts/snapshot-api.ts';
 
 const makeId = (prefix: string) => `${prefix}_${randomUUID()}`;
+const MAX_REQUEST_BODY_BYTES = 256 * 1024;
+const MAX_SNAPSHOT_COMMAND_BODY_BYTES = 8 * 1024 * 1024;
+
+export async function readJsonBodyWithLimit(
+  req: Request,
+  maxBytes = MAX_REQUEST_BODY_BYTES,
+): Promise<Record<string, any>> {
+  const contentLengthHeader = req.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      throw new CapabilityError('PAYLOAD_TOO_LARGE', 'Ukuran permintaan melebihi batas maksimum.', 413);
+    }
+  }
+  let rawText: string;
+  try {
+    if (req.body && typeof req.body.getReader === 'function') {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new CapabilityError('PAYLOAD_TOO_LARGE', 'Ukuran permintaan melebihi batas maksimum.', 413);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      rawText = new TextDecoder('utf-8').decode(combined);
+    } else {
+      const buffer = await req.arrayBuffer();
+      if (buffer.byteLength > maxBytes) {
+        throw new CapabilityError('PAYLOAD_TOO_LARGE', 'Ukuran permintaan melebihi batas maksimum.', 413);
+      }
+      rawText = new TextDecoder('utf-8').decode(buffer);
+    }
+  } catch (error) {
+    if (error instanceof CapabilityError) throw error;
+    throw new CapabilityError('INVALID_REQUEST', 'Gagal membaca isi permintaan.', 400);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new CapabilityError('INVALID_JSON', 'Format JSON permintaan tidak valid.', 400);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new CapabilityError('INVALID_REQUEST', 'Isi permintaan harus berupa objek JSON.', 400);
+  }
+  return parsed as Record<string, any>;
+}
+
+export function formatHttpErrorResponse(
+  error: any,
+  requestId: string,
+  defaults: { code: string; message: string; status: number },
+): Response {
+  const rawStatus = Number(error?.status);
+  const status =
+    Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599
+      ? rawStatus
+      : error?.code === 'IDEMPOTENCY_CONFLICT' ||
+          error?.code === 'QUOTE_CHANGED' ||
+          error?.code === 'QUOTE_EXPIRED'
+        ? 409
+        : defaults.status;
+  const isServerError = status >= 500;
+  const isSafeUserError = error instanceof CapabilityError;
+  const message = isServerError && !isSafeUserError
+    ? defaults.message
+    : (typeof error?.message === 'string' && error.message.trim() ? error.message : defaults.message);
+  return jsonResponse(
+    {
+      error: {
+        code: typeof error?.code === 'string' && error.code ? error.code : defaults.code,
+        message,
+        retryable: isServerError,
+      },
+      meta: { requestId },
+    },
+    status,
+  );
+}
 
 function verifyBoundStaffRequest(
   headers: Headers,
@@ -86,27 +182,19 @@ export async function handleSnapshotGet(req: Request): Promise<Response> {
       { 'Cache-Control': 'private, no-store' }
     );
   } catch (error: any) {
-    return jsonResponse(
-      {
-        error: {
-          code: error.code || 'SNAPSHOT_ERROR',
-          message: error.message || 'Gagal memuat data kafe.',
-          retryable: (error.status || 500) >= 500,
-        },
-        meta: { requestId },
-      },
-      error.status || 500
-    );
+    return formatHttpErrorResponse(error, requestId, {
+      code: 'SNAPSHOT_ERROR',
+      message: 'Gagal memuat data kafe.',
+      status: 500,
+    });
   }
 }
 
 export async function handleSnapshotPost(req: Request): Promise<Response> {
   const requestId = makeId('req');
   try {
-    const body = (await req.json().catch(() => null)) as Record<string, any> | null;
+    const body = await readJsonBodyWithLimit(req, MAX_SNAPSHOT_COMMAND_BODY_BYTES);
     if (
-      !body ||
-      typeof body !== 'object' ||
       typeof body.command !== 'string' ||
       !body.payload ||
       typeof body.payload !== 'object' ||
@@ -207,15 +295,25 @@ export async function handleSnapshotPost(req: Request): Promise<Response> {
       case 'CREATE_PRESENCE_CHALLENGE':
         result = await createPresenceChallenge(payload.principalId || 'guest_default');
         break;
-      case 'VERIFY_PRESENCE':
-        result = await verifyCustomerPresence(payload as any);
+      case 'VERIFY_PRESENCE': {
+        const verifyPayload = surface === 'staff'
+          ? { ...(payload as any), staffOverrideBy: payload.staffOverrideBy || (staffAuth?.ok ? staffAuth.userId : undefined) }
+          : (() => {
+              const { staffOverrideBy: _stripped, ...customerPayload } = payload as Record<string, any>;
+              return customerPayload;
+            })();
+        result = await verifyCustomerPresence(verifyPayload as any);
         break;
+      }
       case 'CREATE_QUOTE':
         result = await createQuoteForCart({ ...(payload as any), source: surface });
         break;
       case 'SUBMIT_ORDER_REQUEST':
         try {
-          result = await submitCustomerOrderRequest(payload as any);
+          const submitPayload = surface === 'customer'
+            ? { ...(payload as any), presenceVerified: false, source: 'customer' as const }
+            : { ...(payload as any), source: 'staff' as const };
+          result = await submitCustomerOrderRequest(submitPayload);
         } catch (error) {
           // The transaction checks committed idempotency before testing the quote's deadline.
           // Map the legacy domain error here so the published demo bundle can stay byte-identical.
@@ -307,19 +405,10 @@ export async function handleSnapshotPost(req: Request): Promise<Response> {
       meta: { requestId, serverTime: new Date().toISOString() },
     });
   } catch (error: any) {
-    const status =
-      error.status ||
-      (error.code === 'IDEMPOTENCY_CONFLICT' || error.code === 'QUOTE_CHANGED' ? 409 : 422);
-    return jsonResponse(
-      {
-        error: {
-          code: error.code || 'COMMAND_ERROR',
-          message: error.message || 'Gagal menjalankan perintah.',
-          retryable: false,
-        },
-        meta: { requestId },
-      },
-      status
-    );
+    return formatHttpErrorResponse(error, requestId, {
+      code: 'COMMAND_ERROR',
+      message: 'Gagal menjalankan perintah.',
+      status: 422,
+    });
   }
 }

@@ -97,35 +97,46 @@ const defaultSection = ({ cashier: 'kasir', ordering: 'kasir', kitchen: 'dapur',
 
 const availableSection = (section?: StaffSection) => section && sectionEnabled(section) ? section : defaultSection;
 
-const STAFF_CREDENTIALS: Record<
+const STAFF_DEFAULT_SECTIONS: Record<string, StaffSection> = {
+  staff_owner: sectionEnabled('laporan') ? 'laporan' : sectionEnabled('menu') ? 'menu' : 'pengaturan',
+  staff_manager: sectionEnabled('laporan') ? 'laporan' : sectionEnabled('menu') ? 'menu' : 'pengaturan',
+  staff_cashier: 'kasir',
+  staff_waiter: 'meja',
+  staff_bar: 'dapur',
+  staff_kitchen: 'dapur',
+};
+
+const DEMO_STAFF_CREDENTIALS: Record<
   string,
   { pin: string; defaultSection: StaffSection }
 > = {
   staff_owner: {
     pin: '1111',
-    defaultSection: sectionEnabled('laporan') ? 'laporan' : sectionEnabled('menu') ? 'menu' : 'pengaturan',
+    defaultSection: STAFF_DEFAULT_SECTIONS.staff_owner,
   },
   staff_manager: {
     pin: '1111',
-    defaultSection: sectionEnabled('laporan') ? 'laporan' : sectionEnabled('menu') ? 'menu' : 'pengaturan',
+    defaultSection: STAFF_DEFAULT_SECTIONS.staff_manager,
   },
   staff_cashier: {
     pin: '2222',
-    defaultSection: 'kasir',
+    defaultSection: STAFF_DEFAULT_SECTIONS.staff_cashier,
   },
   staff_waiter: {
     pin: '4444',
-    defaultSection: 'meja',
+    defaultSection: STAFF_DEFAULT_SECTIONS.staff_waiter,
   },
   staff_bar: {
     pin: '3333',
-    defaultSection: 'dapur',
+    defaultSection: STAFF_DEFAULT_SECTIONS.staff_bar,
   },
   staff_kitchen: {
     pin: '3333',
-    defaultSection: 'dapur',
+    defaultSection: STAFF_DEFAULT_SECTIONS.staff_kitchen,
   },
 };
+
+const REPORT_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: cafeConfig.timezone });
 
 type Translate = (id: string, en: string) => string;
 
@@ -260,7 +271,7 @@ export function StaffApp({
   const [showResolvedRequests, setShowResolvedRequests] = useState(false);
 
   // Kasir state
-  const [selectedBillId, setSelectedBillId] = useState<string>('bill_demo_m04');
+  const [selectedBillId, setSelectedBillId] = useState<string>(() => snapshot?.bills?.[0]?.id || '');
   const [selectedUnitIdsForSplit, setSelectedUnitIdsForSplit] = useState<string[]>([]);
   const [showSplitMergePanel, setShowSplitMergePanel] = useState<boolean>(false);
   const [splitNewOwnerLabel, setSplitNewOwnerLabel] = useState<string>('');
@@ -333,7 +344,7 @@ export function StaffApp({
   const [previewBatch, setPreviewBatch] = useState<any>(null);
 
   // Report dates follow the cafe's timezone, not the browser's timezone.
-  const todayReportDate = new Intl.DateTimeFormat('en-CA', { timeZone: cafeConfig.timezone }).format(new Date(snapshot.serverTime));
+  const todayReportDate = REPORT_DATE_FORMATTER.format(new Date(snapshot.serverTime));
   const [reportDate, setReportDate] = useState(todayReportDate);
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('day');
   const [reportStartDate, setReportStartDate] = useState(todayReportDate);
@@ -552,10 +563,16 @@ export function StaffApp({
     e.target.value = '';
   };
 
+  const demoRuntimeEnabled = Boolean(snapshot?.runtime?.demo);
+
   const handleStaffLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    const cred = STAFF_CREDENTIALS[loginStaffId];
+    if (!demoRuntimeEnabled) {
+      setLoginError(t("Masuk staf produksi memerlukan sesi portal resmi.", "Production staff sign-in requires an authenticated portal session."));
+      return;
+    }
+    const cred = DEMO_STAFF_CREDENTIALS[loginStaffId];
     if (cred && pinInput.trim() === cred.pin) {
       handleSwitchStaff(loginStaffId);
       setActiveSection(availableSection(cred?.defaultSection));
@@ -632,13 +649,13 @@ export function StaffApp({
             </div>
 
             {/* Quick Role Login Presets */}
-            {snapshot?.runtime?.demo && !explorationManaged && <div className="pt-2 border-t border-[var(--border)] space-y-2">
+            {demoRuntimeEnabled && !explorationManaged && <div className="pt-2 border-t border-[var(--border)] space-y-2">
               <p className="text-[12px] text-[var(--muted-foreground)]">
                 {t("Pilih staf", "Choose staff")}
               </p>
               <div className="grid grid-cols-2 gap-1.5">
                 {staffList.map((s: any) => {
-                  const cred = STAFF_CREDENTIALS[s.id];
+                  const cred = DEMO_STAFF_CREDENTIALS[s.id];
                   return (
                     <button
                       key={s.id}
@@ -2082,7 +2099,7 @@ export function StaffApp({
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
                         {itemPhotos[0] && (
                           <div className="relative w-11 h-11 rounded-[var(--radius-control)] overflow-hidden shrink-0 bg-[var(--surface-muted)]">
-                            <Image src={itemPhotos[0]} alt="" fill className="object-cover" referrerPolicy="no-referrer" />
+                            <Image src={itemPhotos[0]} alt="" fill sizes="44px" className="object-cover" referrerPolicy="no-referrer" />
                           </div>
                         )}
                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -2664,6 +2681,7 @@ export function StaffApp({
                         src={pUrl}
                         alt={t(`Foto ${idx + 1}`, `Photo ${idx + 1}`)}
                         fill
+                        sizes="48px"
                         className="object-cover"
                         referrerPolicy="no-referrer"
                       />
@@ -2770,6 +2788,7 @@ export function StaffApp({
                         src={url}
                         alt={`${editingPhotosItem.name} ${idx + 1}`}
                         fill
+                        sizes="(max-width: 640px) 30vw, 140px"
                         className="object-cover"
                         referrerPolicy="no-referrer"
                       />

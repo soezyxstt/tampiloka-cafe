@@ -8,8 +8,10 @@ import {
   timestamp,
   jsonb,
   serial,
+  index,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -204,7 +206,10 @@ export const visits = pgTable('visits', {
   openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
   departedAt: timestamp('departed_at', { withTimezone: true }),
   closedAt: timestamp('closed_at', { withTimezone: true }),
-});
+}, (table) => [
+  index('visits_outlet_opened_idx').on(table.outletId, table.openedAt),
+  index('visits_outlet_status_idx').on(table.outletId, table.status),
+]);
 
 export const tableAssignments = pgTable('table_assignments', {
   id: text('id').primaryKey(),
@@ -214,7 +219,10 @@ export const tableAssignments = pgTable('table_assignments', {
   tableId: text('table_id').notNull(),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   endedAt: timestamp('ended_at', { withTimezone: true }),
-});
+}, (table) => [
+  index('table_assignments_visit_idx').on(table.visitId),
+  index('table_assignments_table_idx').on(table.tableId),
+]);
 
 export const seatingGroups = pgTable('seating_groups', {
   id: text('id').primaryKey(),
@@ -253,7 +261,9 @@ export const visitParticipants = pgTable('visit_participants', {
   status: text('status').notNull().default('ACTIVE'),
   admittedAt: timestamp('admitted_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-});
+}, (table) => [
+  index('visit_participants_visit_principal_idx').on(table.visitId, table.principalId),
+]);
 
 export const presenceChecks = pgTable('presence_checks', {
   id: text('id').primaryKey(),
@@ -267,7 +277,9 @@ export const presenceChecks = pgTable('presence_checks', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   usedAt: timestamp('used_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('presence_checks_outlet_principal_idx').on(table.outletId, table.principalId, table.expiresAt),
+]);
 
 export const joinCodes = pgTable('join_codes', {
   id: text('id').primaryKey(),
@@ -280,7 +292,9 @@ export const joinCodes = pgTable('join_codes', {
   usedBy: text('used_by'),
   usedAt: timestamp('used_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('join_codes_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const waitlistEntries = pgTable('waitlist_entries', {
   id: text('id').primaryKey(),
@@ -305,7 +319,9 @@ export const waitlistEntries = pgTable('waitlist_entries', {
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('waitlist_entries_outlet_bdate_idx').on(table.outletId, table.businessDate, table.createdAt),
+]);
 
 export const stations = pgTable('stations', {
   id: text('id').primaryKey(),
@@ -415,7 +431,9 @@ export const stockMovements = pgTable('stock_movements', {
   reason: text('reason').notNull(),
   effectKey: text('effect_key').notNull().unique(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('stock_movements_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const quotes = pgTable('quotes', {
   id: text('id').primaryKey(),
@@ -438,7 +456,9 @@ export const quotes = pgTable('quotes', {
   totalIdr: bigint('total_idr', { mode: 'number' }).notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('quotes_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const orderRequests = pgTable('order_requests', {
   id: text('id').primaryKey(),
@@ -464,6 +484,8 @@ export const orderRequests = pgTable('order_requests', {
 }, (table) => [
   uniqueIndex('order_requests_outlet_idempotency_unique').on(table.outletId, table.idempotencyKey),
   uniqueIndex('order_requests_outlet_quote_unique').on(table.outletId, table.quoteId),
+  index('order_requests_outlet_created_idx').on(table.outletId, table.createdAt),
+  index('order_requests_visit_state_idx').on(table.visitId, table.state),
 ]);
 
 export const orders = pgTable('orders', {
@@ -486,7 +508,10 @@ export const orders = pgTable('orders', {
   version: integer('version').notNull().default(1),
   acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('orders_outlet_created_idx').on(table.outletId, table.createdAt),
+  index('orders_visit_idx').on(table.visitId),
+]);
 
 export const orderLines = pgTable('order_lines', {
   id: text('id').primaryKey(),
@@ -502,7 +527,9 @@ export const orderLines = pgTable('order_lines', {
   unitBasePriceIdr: bigint('unit_base_price_idr', { mode: 'number' }).notNull(),
   quantity: integer('quantity').notNull(),
   stationCodeSnapshot: text('station_code_snapshot').notNull().default('BAR'),
-});
+}, (table) => [
+  index('order_lines_order_idx').on(table.orderId),
+]);
 
 export const orderItemUnits = pgTable('order_item_units', {
   id: text('id').primaryKey(),
@@ -545,7 +572,11 @@ export const orderItemUnits = pgTable('order_item_units', {
   servedAt: timestamp('served_at', { withTimezone: true }),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('order_item_units_order_status_idx').on(table.orderId, table.fulfillmentStatus),
+  index('order_item_units_visit_status_idx').on(table.visitId, table.fulfillmentStatus),
+  index('order_item_units_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const bills = pgTable('bills', {
   id: text('id').primaryKey(),
@@ -577,7 +608,10 @@ export const bills = pgTable('bills', {
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('bills_visit_lifecycle_idx').on(table.visitId, table.lifecycle),
+  index('bills_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const billUnitAllocations = pgTable('bill_unit_allocations', {
   id: text('id').primaryKey(),
@@ -589,7 +623,10 @@ export const billUnitAllocations = pgTable('bill_unit_allocations', {
   active: boolean('active').notNull().default(true),
   sourceBillId: text('source_bill_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('bill_unit_allocations_bill_active_idx').on(table.billId, table.active),
+  index('bill_unit_allocations_unit_active_idx').on(table.orderUnitId, table.active),
+]);
 
 export const paymentAttempts = pgTable('payment_attempts', {
   id: text('id').primaryKey(),
@@ -607,7 +644,10 @@ export const paymentAttempts = pgTable('payment_attempts', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('payment_attempts_bill_status_idx').on(table.billId, table.status),
+  index('payment_attempts_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const paymentReceipts = pgTable('payment_receipts', {
   id: text('id').primaryKey(),
@@ -626,7 +666,10 @@ export const paymentReceipts = pgTable('payment_receipts', {
   verifiedBy: text('verified_by').notNull(),
   captureKey: text('capture_key').notNull().unique(),
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('payment_receipts_bill_idx').on(table.billId),
+  index('payment_receipts_outlet_received_idx').on(table.outletId, table.receivedAt),
+]);
 
 export const financialAdjustments = pgTable('financial_adjustments', {
   id: text('id').primaryKey(),
@@ -641,7 +684,10 @@ export const financialAdjustments = pgTable('financial_adjustments', {
   createdBy: text('created_by').notNull(),
   approvedBy: text('approved_by').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('financial_adjustments_bill_idx').on(table.billId),
+  index('financial_adjustments_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const refunds = pgTable('refunds', {
   id: text('id').primaryKey(),
@@ -661,7 +707,10 @@ export const refunds = pgTable('refunds', {
   referenceCode: text('reference_code').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('refunds_bill_state_idx').on(table.billId, table.state),
+  index('refunds_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const reconciliationCases = pgTable('reconciliation_cases', {
   id: text('id').primaryKey(),
@@ -747,7 +796,10 @@ export const serviceRequests = pgTable('service_requests', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
   resolvedAt: timestamp('resolved_at', { withTimezone: true }),
-});
+}, (table) => [
+  index('service_requests_outlet_created_idx').on(table.outletId, table.createdAt),
+  index('service_requests_visit_state_idx').on(table.visitId, table.state),
+]);
 
 export const feedbackEntries = pgTable('feedback_entries', {
   id: text('id').primaryKey(),
@@ -769,7 +821,9 @@ export const feedbackEntries = pgTable('feedback_entries', {
   staffPublicReply: text('staff_public_reply'),
   internalNote: text('internal_note'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('feedback_entries_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const cashShifts = pgTable('cash_shifts', {
   id: text('id').primaryKey(),
@@ -791,7 +845,10 @@ export const cashShifts = pgTable('cash_shifts', {
   approvedBy: text('approved_by'),
   openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
   closedAt: timestamp('closed_at', { withTimezone: true }),
-});
+}, (table) => [
+  index('cash_shifts_outlet_state_idx').on(table.outletId, table.state),
+  uniqueIndex('cash_shifts_outlet_open_unique').on(table.outletId).where(sql`state = 'OPEN'`),
+]);
 
 export const cashMovements = pgTable('cash_movements', {
   id: text('id').primaryKey(),
@@ -804,7 +861,9 @@ export const cashMovements = pgTable('cash_movements', {
   reason: text('reason').notNull(),
   referenceId: text('reference_id').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('cash_movements_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const importBatches = pgTable('import_batches', {
   id: text('id').primaryKey(),
@@ -837,7 +896,9 @@ export const auditEvents = pgTable('audit_events', {
   diffSummaryJson: jsonb('diff_summary_json').notNull().default({}),
   requestId: text('request_id').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('audit_events_outlet_created_idx').on(table.outletId, table.createdAt),
+]);
 
 export const idempotencyRecords = pgTable('idempotency_records', {
   id: text('id').primaryKey(),
@@ -849,7 +910,9 @@ export const idempotencyRecords = pgTable('idempotency_records', {
   state: text('state').notNull().default('COMPLETED'),
   responseJson: jsonb('response_json').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  uniqueIndex('idempotency_records_tenant_op_key_unique').on(table.tenantId, table.operation, table.idempotencyKey),
+]);
 
 export const outboxEvents = pgTable('outbox_events', {
   id: text('id').primaryKey(),

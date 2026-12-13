@@ -353,15 +353,26 @@ export function CustomerApp({
     return () => { active = false; };
   }, [shareOpen, selectedTable.qrToken, snapshot?.outlet?.slug]);
 
-  const tableMatches = (record: any) => orderMode === 'TAKEAWAY'
-    ? record.mode === 'TAKEAWAY' && Boolean(customerPrincipalId) && (record.principalId === customerPrincipalId || (snapshot?.participants || []).some((participant: any) => participant.principalId === customerPrincipalId && (participant.id === record.participantId || (record.visitId && participant.visitId === record.visitId))))
-    : record.tableId === selectedTableId || record.tableLabel === selectedTable.label || record.tableLabelSnapshot === selectedTable.label;
-  const currentVisit = (snapshot?.visits || []).find((visit: any) => visit.status === 'OPEN' && (visit.primaryTableId === selectedTableId || visit.tableLabelsJson?.includes(selectedTable.label)));
-  const customerOrders = (snapshot?.orders || []).filter((order: any) => tableMatches(order) || (order.mode === orderMode && order.visitId === currentVisit?.id));
-  const customerRequests = (snapshot?.orderRequests || []).filter(tableMatches);
+  const { currentVisit, customerOrders, customerRequests, pendingRequests, customerBills } = useMemo(() => {
+    const participants = snapshot?.participants || [];
+    const tableMatches = (record: any) => orderMode === 'TAKEAWAY'
+      ? record.mode === 'TAKEAWAY' && Boolean(customerPrincipalId) && (record.principalId === customerPrincipalId || participants.some((participant: any) => participant.principalId === customerPrincipalId && (participant.id === record.participantId || (record.visitId && participant.visitId === record.visitId))))
+      : record.tableId === selectedTableId || record.tableLabel === selectedTable.label || record.tableLabelSnapshot === selectedTable.label;
+    const visit = (snapshot?.visits || []).find((entry: any) => entry.status === 'OPEN' && (entry.primaryTableId === selectedTableId || entry.tableLabelsJson?.includes(selectedTable.label)));
+    const orders = (snapshot?.orders || []).filter((order: any) => tableMatches(order) || (order.mode === orderMode && order.visitId === visit?.id));
+    const requests = (snapshot?.orderRequests || []).filter(tableMatches);
+    const pending = requests.filter((request: any) => request.state === 'REQUESTED');
+    const orderVisitIds = new Set(orders.map((order: any) => order.visitId).filter(Boolean));
+    const bills = (snapshot?.bills || []).filter((bill: any) => bill.lifecycle !== 'VOID' && (tableMatches(bill) || (bill.visitId && orderVisitIds.has(bill.visitId))));
+    return {
+      currentVisit: visit,
+      customerOrders: orders,
+      customerRequests: requests,
+      pendingRequests: pending,
+      customerBills: bills,
+    };
+  }, [orderMode, customerPrincipalId, selectedTableId, selectedTable.label, snapshot?.participants, snapshot?.visits, snapshot?.orders, snapshot?.orderRequests, snapshot?.bills]);
   const lastSubmittedOrderId = customerRequests.find((request: any) => request.id === lastSubmittedRequestId)?.acceptedOrderId;
-  const pendingRequests = customerRequests.filter((request: any) => request.state === 'REQUESTED');
-  const customerBills = (snapshot?.bills || []).filter((bill: any) => bill.lifecycle !== 'VOID' && (tableMatches(bill) || customerOrders.some((order: any) => order.visitId === bill.visitId)));
   const hasOrderInVisit = currentVisit && customerPrincipalId && customerRequests.some((request: any) =>
     request.principalId === customerPrincipalId && request.visitId === currentVisit.id);
   const canOrderAtOccupiedTable = selectedTable.physicalState === 'OCCUPIED' && !selectedTable.heldForWaitlist &&
