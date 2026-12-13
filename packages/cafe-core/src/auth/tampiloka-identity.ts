@@ -2,6 +2,66 @@ import { createLocalJWKSet, createRemoteJWKSet, jwtVerify, type JSONWebKeySet } 
 
 export type CafeStaffRole = 'owner' | 'admin' | 'manager' | 'cashier' | 'kitchen' | 'staff' | 'viewer';
 
+const INTROSPECT_TIMEOUT_MS = 5_000;
+const INTROSPECT_CACHE_TTL_MS = 10_000;
+const INTROSPECT_CACHE_MAX_ENTRIES = 500;
+
+type RemoteJWKSetFn = ReturnType<typeof createRemoteJWKSet>;
+const remoteJwksByIssuer = new Map<string, RemoteJWKSetFn>();
+
+function getMemoizedRemoteJWKSet(identityBaseUrl: string): RemoteJWKSetFn {
+  let jwks = remoteJwksByIssuer.get(identityBaseUrl);
+  if (!jwks) {
+    jwks = createRemoteJWKSet(new URL(`${identityBaseUrl}/.well-known/jwks.json`));
+    remoteJwksByIssuer.set(identityBaseUrl, jwks);
+  }
+  return jwks;
+}
+
+type IntrospectResult =
+  | { ok: true; data: CoreAccessResponse }
+  | { ok: false; upstreamUnavailable: boolean };
+
+const introspectCache = new Map<string, { data: CoreAccessResponse; expiresAt: number }>();
+const inFlightIntrospections = new Map<string, Promise<IntrospectResult>>();
+
+function buildIntrospectCacheKey(
+  config: TampilokaIdentityConfig,
+  scope: {
+    userId: string;
+    outletId: string | null;
+    serviceInstanceId: string | null;
+    allowedRoles: readonly CafeStaffRole[];
+    requiredPermission?: string;
+  },
+): string {
+  const rolesKey = [...scope.allowedRoles].sort().join(',');
+  return [
+    config.identityBaseUrl,
+    config.organizationId,
+    scope.userId,
+    scope.outletId ?? '',
+    scope.serviceInstanceId ?? '',
+    rolesKey,
+    scope.requiredPermission ?? '',
+  ].join('|');
+}
+
+function setIntrospectCache(key: string, data: CoreAccessResponse, ttlMs: number): void {
+  if (introspectCache.size >= INTROSPECT_CACHE_MAX_ENTRIES) {
+    const now = Date.now();
+    for (const [k, entry] of introspectCache) {
+      if (entry.expiresAt <= now) introspectCache.delete(k);
+    }
+    while (introspectCache.size >= INTROSPECT_CACHE_MAX_ENTRIES) {
+      const oldestKey = introspectCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      introspectCache.delete(oldestKey);
+    }
+  }
+  introspectCache.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
 export interface TampilokaIdentityConfig {
   identityBaseUrl: string;
   organizationId: string;
@@ -13,6 +73,8 @@ export interface TampilokaIdentityConfig {
   introspectionApiKey?: string;
   localJwks?: JSONWebKeySet;
   fetchImpl?: typeof fetch;
+  /** Optional override for positive introspection cache TTL (ms). Defaults to 10s for real fetch and 0 for custom fetchImpl. */
+  introspectionCacheTtlMs?: number;
 }
 
 interface CoreAccessResponse {
@@ -65,6 +127,69 @@ export function isExplicitDemoAuthBypassAllowed(env: NodeJS.ProcessEnv = process
   return env.CAFE_EXPLICIT_DEMO_AUTH_BYPASS === '1';
 }
 
+async function introspectStaffAccessDetailed(
+  config: TampilokaIdentityConfig,
+  scope: {
+    userId: string;
+    outletId: string | null;
+    serviceInstanceId: string | null;
+    allowedRoles: readonly CafeStaffRole[];
+    requiredPermission?: string;
+  },
+): Promise<IntrospectResult> {
+  const ttlMs =
+    config.introspectionCacheTtlMs ?? (config.fetchImpl ? 0 : INTROSPECT_CACHE_TTL_MS);
+  const cacheKey = buildIntrospectCacheKey(config, scope);
+
+  if (ttlMs > 0) {
+    const cached = introspectCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ok: true, data: cached.data };
+    }
+    if (cached) introspectCache.delete(cacheKey);
+
+    const existingFlight = inFlightIntrospections.get(cacheKey);
+    if (existingFlight) return existingFlight;
+  }
+
+  const perform = async (): Promise<IntrospectResult> => {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (config.introspectionApiKey) headers['x-tampiloka-introspect-key'] = config.introspectionApiKey;
+    try {
+      const response = await (config.fetchImpl ?? fetch)(`${config.identityBaseUrl}/v1/access/introspect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...scope, organizationId: config.organizationId }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(INTROSPECT_TIMEOUT_MS),
+      });
+      if (response.status >= 500) {
+        return { ok: false, upstreamUnavailable: true };
+      }
+      if (!response.ok) {
+        return { ok: false, upstreamUnavailable: false };
+      }
+      const data = (await response.json()) as CoreAccessResponse;
+      if (ttlMs > 0 && data && data.active === true && data.role) {
+        setIntrospectCache(cacheKey, data, ttlMs);
+      }
+      return { ok: true, data };
+    } catch {
+      return { ok: false, upstreamUnavailable: true };
+    }
+  };
+
+  if (ttlMs > 0) {
+    const promise = perform().finally(() => {
+      inFlightIntrospections.delete(cacheKey);
+    });
+    inFlightIntrospections.set(cacheKey, promise);
+    return promise;
+  }
+
+  return perform();
+}
+
 export async function introspectStaffAccess(
   config: TampilokaIdentityConfig,
   scope: {
@@ -75,15 +200,8 @@ export async function introspectStaffAccess(
     requiredPermission?: string;
   },
 ): Promise<CoreAccessResponse | null> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (config.introspectionApiKey) headers['x-tampiloka-introspect-key'] = config.introspectionApiKey;
-  const response = await (config.fetchImpl ?? fetch)(`${config.identityBaseUrl}/v1/access/introspect`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ ...scope, organizationId: config.organizationId }),
-    redirect: 'error',
-  });
-  return response.ok ? await response.json() as CoreAccessResponse : null;
+  const result = await introspectStaffAccessDetailed(config, scope);
+  return result.ok ? result.data : null;
 }
 
 export async function verifyStaffIdentityRequest(
@@ -139,7 +257,7 @@ export async function verifyStaffIdentityRequest(
 
   const jwks = config.localJwks
     ? createLocalJWKSet(config.localJwks)
-    : createRemoteJWKSet(new URL(`${config.identityBaseUrl}/.well-known/jwks.json`));
+    : getMemoizedRemoteJWKSet(config.identityBaseUrl);
 
   let userId: string;
   try {
@@ -156,7 +274,24 @@ export async function verifyStaffIdentityRequest(
       throw new Error('Missing sub claim');
     }
     userId = payload.sub;
-  } catch {
+  } catch (err: any) {
+    const errCode = typeof err?.code === 'string' ? err.code : '';
+    const errName = typeof err?.name === 'string' ? err.name : '';
+    // Distinguish upstream JWKS fetch / network / timeout failures from invalid tokens
+    if (
+      errName === 'AbortError' ||
+      errName === 'TimeoutError' ||
+      errName === 'TypeError' ||
+      errCode === 'ERR_JWKS_TIMEOUT' ||
+      errCode === 'ERR_JWK_FETCH_FAILED'
+    ) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'AUTH_IDENTITY_UNAVAILABLE',
+        message: 'Layanan autentikasi Tampiloka sedang tidak dapat dijangkau. Silakan coba lagi.',
+      };
+    }
     return {
       ok: false,
       status: 401,
@@ -189,16 +324,25 @@ export async function verifyStaffIdentityRequest(
 
   const resolvedOutletId = config.coreOutletId ?? options.outletId ?? null;
   const resolvedServiceInstanceId = config.serviceInstanceId ?? options.serviceInstanceId ?? null;
+  const allowedRoles = options.allowedRoles ?? ['owner', 'admin', 'manager', 'cashier', 'kitchen', 'staff'];
 
-  const body = await introspectStaffAccess(config, {
+  const introspected = await introspectStaffAccessDetailed(config, {
     userId,
     outletId: resolvedOutletId,
     serviceInstanceId: resolvedServiceInstanceId,
-    allowedRoles: options.allowedRoles ?? ['owner', 'admin', 'manager', 'cashier', 'kitchen', 'staff'],
+    allowedRoles,
     requiredPermission: options.requiredPermission,
   });
 
-  if (!body) {
+  if (!introspected.ok) {
+    if (introspected.upstreamUnavailable) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'AUTH_INTROSPECTION_UNAVAILABLE',
+        message: 'Layanan autentikasi Tampiloka sedang tidak dapat dijangkau. Silakan coba lagi.',
+      };
+    }
     return {
       ok: false,
       status: 403,
@@ -207,6 +351,7 @@ export async function verifyStaffIdentityRequest(
     };
   }
 
+  const body = introspected.data;
   if (body.active !== true || !body.role) {
     return {
       ok: false,
@@ -216,12 +361,34 @@ export async function verifyStaffIdentityRequest(
     };
   }
 
+  const permissions = Array.isArray(body.permissions) ? body.permissions : [];
+  if (!allowedRoles.includes(body.role)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'AUTH_ROLE_DENIED',
+      message: 'Peran Anda tidak diizinkan untuk mengakses layanan ini.',
+    };
+  }
+  if (
+    options.requiredPermission &&
+    !permissions.includes('*') &&
+    !permissions.includes(options.requiredPermission)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'AUTH_PERMISSION_DENIED',
+      message: 'Izin yang diperlukan untuk tindakan ini tidak tersedia.',
+    };
+  }
+
   return {
     ok: true,
     mode: 'identity',
     userId,
     role: body.role,
-    permissions: Array.isArray(body.permissions) ? body.permissions : [],
+    permissions,
     ...(options.requiredAccessTokenScope && {
       attendance: { entitlements: body.entitlements, geofence: body.geofence },
     }),

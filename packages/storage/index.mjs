@@ -131,15 +131,63 @@ function database(execute) {
     async batch(statements) { if (!statements.every(s => s instanceof Statement && s.db === db)) throw new Error('Batch statements must belong to this database'); return execute(statements); }, _execute: execute };
   return db;
 }
+const REMOTE_FETCH_TIMEOUT_MS = 15_000;
+const MAX_OBJECT_BYTES = 5 * 1024 * 1024;
+const MIME_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
+const UTF8_ENCODER = new TextEncoder();
+
+function measureBodyBytes(body) {
+  if (body instanceof Uint8Array || ArrayBuffer.isView(body) || body instanceof ArrayBuffer) {
+    return body.byteLength;
+  }
+  if (typeof Blob !== 'undefined' && body instanceof Blob) {
+    return body.size;
+  }
+  if (typeof body === 'string') {
+    return UTF8_ENCODER.encode(body).byteLength;
+  }
+  return null;
+}
+
+function validatePutObject(key, body, options = {}) {
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('Object key must be a non-empty string');
+  }
+  if (options.contentType !== undefined) {
+    if (typeof options.contentType !== 'string' || !MIME_TYPE_RE.test(options.contentType.split(';')[0].trim())) {
+      throw new TypeError(`Invalid object contentType: ${String(options.contentType)}`);
+    }
+  }
+  const maxBytes = typeof options.maxBytes === 'number' && options.maxBytes > 0 ? options.maxBytes : MAX_OBJECT_BYTES;
+  const size = measureBodyBytes(body);
+  if (size !== null && size > maxBytes) {
+    throw new RangeError(`Object size (${size} bytes) exceeds limit of ${maxBytes} bytes`);
+  }
+}
+
 function restD1(env) {
   const account = required(env, 'CLOUDFLARE_ACCOUNT_ID'), id = required(env, 'CLOUDFLARE_DATABASE_ID'), token = required(env, 'CLOUDFLARE_API_TOKEN');
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/d1/database/${encodeURIComponent(id)}/query`;
   return database(async statements => {
     if (!statements.length) return [];
     const batch = statements.map(s => ({ sql: s.sql, params: s.values }));
-    const response = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ batch }) });
-    const data = await response.json();
-    if (!response.ok || !data.success || !Array.isArray(data.result) || data.result.some(r => !r.success)) throw new Error(`D1 query failed: ${JSON.stringify(data.errors || data.result)}`);
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ batch }),
+      signal: AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      throw new Error(`D1 HTTP ${response.status}: ${errorText.slice(0, 500) || response.statusText}`);
+    }
+    let data;
+    try {
+      data = await response.json();
+    } catch (error) {
+      throw new Error(`D1 returned invalid JSON (HTTP ${response.status}): ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!data.success || !Array.isArray(data.result) || data.result.some(r => !r.success)) throw new Error(`D1 query failed: ${JSON.stringify(data.errors || data.result)}`);
     return data.result;
   });
 }
@@ -203,22 +251,58 @@ function s3(env) {
   const endpoint = required(env, 'S3_ENDPOINT'), bucket = required(env, 'S3_BUCKET');
   const accessKeyId = required(env, 'S3_ACCESS_KEY_ID'), secretAccessKey = required(env, 'S3_SECRET_ACCESS_KEY');
   let sdk;
-  async function getSdk() { return sdk ||= import('@aws-sdk/client-s3').then(m => ({ ...m, client: new m.S3Client({ endpoint, region: env.S3_REGION || 'auto', forcePathStyle: true, credentials: { accessKeyId, secretAccessKey } }) })); }
+  async function getSdk() {
+    if (!sdk) {
+      sdk = import('@aws-sdk/client-s3')
+        .then(m => ({ ...m, client: new m.S3Client({ endpoint, region: env.S3_REGION || 'auto', forcePathStyle: true, credentials: { accessKeyId, secretAccessKey } }) }))
+        .catch(error => { sdk = undefined; throw error; });
+    }
+    return sdk;
+  }
   return {
-    async put(key, body, options = {}) { const m = await getSdk(); await m.client.send(new m.PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: options.contentType })); return { key, ...(env.S3_PUBLIC_URL ? { url: `${env.S3_PUBLIC_URL.replace(/\/$/, '')}/${key.split('/').map(encodeURIComponent).join('/')}` } : {}) }; },
-    async get(key) { const m = await getSdk(); try { const r = await m.client.send(new m.GetObjectCommand({ Bucket: bucket, Key: key })); return { body: await r.Body.transformToByteArray(), contentType: r.ContentType }; } catch (e) { if (e.$metadata?.httpStatusCode === 404 || e.name === 'NoSuchKey') return null; throw e; } },
+    async put(key, body, options = {}) {
+      validatePutObject(key, body, options);
+      const m = await getSdk();
+      await m.client.send(new m.PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: options.contentType }));
+      return { key, ...(env.S3_PUBLIC_URL ? { url: `${env.S3_PUBLIC_URL.replace(/\/$/, '')}/${key.split('/').map(encodeURIComponent).join('/')}` } : {}) };
+    },
+    async get(key) {
+      const m = await getSdk();
+      try {
+        const r = await m.client.send(new m.GetObjectCommand({ Bucket: bucket, Key: key }));
+        if (typeof r.ContentLength === 'number' && r.ContentLength > MAX_OBJECT_BYTES) {
+          throw new RangeError(`Object size (${r.ContentLength} bytes) exceeds limit of ${MAX_OBJECT_BYTES} bytes`);
+        }
+        const body = r.Body instanceof Uint8Array ? r.Body : await r.Body.transformToByteArray();
+        if (body.byteLength > MAX_OBJECT_BYTES) {
+          throw new RangeError(`Object size (${body.byteLength} bytes) exceeds limit of ${MAX_OBJECT_BYTES} bytes`);
+        }
+        return { body, contentType: r.ContentType };
+      } catch (e) {
+        if (e.$metadata?.httpStatusCode === 404 || e.name === 'NoSuchKey') return null;
+        throw e;
+      }
+    },
     async delete(key) { const m = await getSdk(); await m.client.send(new m.DeleteObjectCommand({ Bucket: bucket, Key: key })); }
   };
 }
 function uploadthing(env) {
   const token = required(env, 'UPLOADTHING_TOKEN');
   let api;
-  async function getApi() { return api ||= import('uploadthing/server').then(m => new m.UTApi({ token })); }
+  async function getApi() {
+    if (!api) {
+      api = import('uploadthing/server')
+        .then(m => new m.UTApi({ token }))
+        .catch(error => { api = undefined; throw error; });
+    }
+    return api;
+  }
   return {
     privateUploads: true,
     async put(key, body, options = {}) {
+      validatePutObject(key, body, options);
       const u = await getApi();
-      const bytes = body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer());
+      const bytes = body instanceof Uint8Array ? body : typeof body === 'string' ? UTF8_ENCODER.encode(body) : new Uint8Array(await new Response(body).arrayBuffer());
       const file = new File([bytes], key.split('/').pop() || 'upload', { type: options.contentType || 'application/octet-stream' });
       const r = await u.uploadFiles(file, { acl: 'private' });
       if (r.error || !r.data) throw new Error(`UploadThing upload failed: ${r.error?.message || 'missing result'}`);
@@ -227,10 +311,18 @@ function uploadthing(env) {
     async get(key) {
       const u = await getApi();
       const signed = await u.generateSignedURL(key);
-      const response = await fetch(signed.url);
+      const response = await fetch(signed.url, { signal: AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS) });
       if (response.status === 404) return null;
       if (!response.ok) throw new Error(`UploadThing download failed: ${response.status}`);
-      return { body: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get('content-type') || undefined };
+      const contentLength = Number(response.headers.get('content-length'));
+      if (Number.isFinite(contentLength) && contentLength > MAX_OBJECT_BYTES) {
+        throw new RangeError(`Object size (${contentLength} bytes) exceeds limit of ${MAX_OBJECT_BYTES} bytes`);
+      }
+      const body = typeof response.bytes === 'function' ? await response.bytes() : new Uint8Array(await response.arrayBuffer());
+      if (body.byteLength > MAX_OBJECT_BYTES) {
+        throw new RangeError(`Object size (${body.byteLength} bytes) exceeds limit of ${MAX_OBJECT_BYTES} bytes`);
+      }
+      return { body, contentType: response.headers.get('content-type') || undefined };
     },
     async delete(key) { const u = await getApi(); const r = await u.deleteFiles(key); if (!r.success) throw new Error('UploadThing delete failed'); }
   };

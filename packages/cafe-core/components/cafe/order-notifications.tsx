@@ -68,9 +68,9 @@ export function OrderNotifications({ snapshot, active = true }: { snapshot?: Ord
       let context = contextRef.current;
       if (!context) {
         const created = new Audio();
-        created.addEventListener('statechange', () => {
+        created.onstatechange = () => {
           if (armed.current && contextRef.current === created) setSound(created.state === 'running' ? 'on' : 'paused');
-        });
+        };
         context = created;
         contextRef.current = created;
       }

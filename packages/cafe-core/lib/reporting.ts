@@ -67,21 +67,32 @@ export function filterReportBills<T extends ReportBill>(bills: T[], range: Repor
   return bills.filter(bill => bill.lifecycle !== 'VOID' && isInReportRange(bill.businessDate, range));
 }
 
+function safeIdrNumber(value: number | string | null | undefined): number {
+  if (value === null || value === undefined || value === '') return 0;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
 export function reportBilledAmount(bill: ReportBill): number {
-  return Math.max(0, Number(bill.originalTotalIdr || 0) + Number(bill.debitAdjustmentsIdr || 0) - Number(bill.creditAdjustmentsIdr || 0));
+  return Math.max(
+    0,
+    safeIdrNumber(bill.originalTotalIdr) +
+      safeIdrNumber(bill.debitAdjustmentsIdr) -
+      safeIdrNumber(bill.creditAdjustmentsIdr),
+  );
 }
 
 export function reportBillTotals(bills: ReportBill[]) {
   return bills.reduce((totals, bill) => ({
-    subtotal: totals.subtotal + Number(bill.subtotalIdr || 0),
-    discount: totals.discount + Number(bill.discountIdr || 0),
-    service: totals.service + Number(bill.serviceIdr || 0),
-    tax: totals.tax + Number(bill.taxIdr || 0),
-    corrections: totals.corrections + Number(bill.debitAdjustmentsIdr || 0) - Number(bill.creditAdjustmentsIdr || 0),
+    subtotal: totals.subtotal + safeIdrNumber(bill.subtotalIdr),
+    discount: totals.discount + safeIdrNumber(bill.discountIdr),
+    service: totals.service + safeIdrNumber(bill.serviceIdr),
+    tax: totals.tax + safeIdrNumber(bill.taxIdr),
+    corrections: totals.corrections + safeIdrNumber(bill.debitAdjustmentsIdr) - safeIdrNumber(bill.creditAdjustmentsIdr),
     billed: totals.billed + reportBilledAmount(bill),
-    received: totals.received + Number(bill.verifiedReceiptsIdr || 0),
-    refunded: totals.refunded + Number(bill.refundedIdr || 0),
-    outstanding: totals.outstanding + Math.max(0, Number(bill.balanceIdr || 0)),
+    received: totals.received + safeIdrNumber(bill.verifiedReceiptsIdr),
+    refunded: totals.refunded + safeIdrNumber(bill.refundedIdr),
+    outstanding: totals.outstanding + Math.max(0, safeIdrNumber(bill.balanceIdr)),
   }), { subtotal: 0, discount: 0, service: 0, tax: 0, corrections: 0, billed: 0, received: 0, refunded: 0, outstanding: 0 });
 }
 

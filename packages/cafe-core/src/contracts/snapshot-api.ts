@@ -21,6 +21,16 @@ export const CreateQuotePayloadSchema = z.object({
   items: z.array(QuoteItemSchema).min(1).max(50),
 });
 
+export const VerifyPresencePayloadSchema = z.object({
+  principalId: z.string().min(1).max(120),
+  nonce: z.string().min(1).max(160).optional(),
+  lat: z.number().finite().min(-90).max(90).optional(),
+  lng: z.number().finite().min(-180).max(180).optional(),
+  accuracyMeters: z.number().finite().nonnegative().max(10_000).optional(),
+  joinCode: z.string().trim().min(1).max(64).optional(),
+  staffOverrideBy: z.string().trim().min(1).max(120).optional(),
+});
+
 export const SubmitOrderRequestPayloadSchema = z.object({
   quoteId: z.string().min(1),
   principalId: z.string().min(1).max(120),
@@ -28,7 +38,7 @@ export const SubmitOrderRequestPayloadSchema = z.object({
   customerName: z.string().trim().min(2).max(60),
   mode: OrderModeSchema,
   tableId: z.string().min(1).optional(),
-  presenceVerified: z.boolean().default(true),
+  presenceVerified: z.boolean().default(false),
   tableQrToken: z.string().optional(),
   idempotencyKey: z.string().min(1).max(160),
 });
@@ -41,7 +51,7 @@ export const AcceptOrderRequestPayloadSchema = z.object({
 });
 
 export const TransitionUnitsPayloadSchema = z.object({
-  unitIds: z.array(z.string().min(1)).min(1),
+  unitIds: z.array(z.string().min(1)).min(1).max(200),
   targetStatus: z.enum(['PREPARING', 'READY', 'DELIVERED', 'PICKED_UP']),
   actorName: z.string().min(1).optional(),
   actorRole: z.string().min(1).optional(),
@@ -59,6 +69,7 @@ export const RecordPaymentPayloadSchema = z.object({
 });
 
 const COMMAND_SCHEMAS: Record<string, z.ZodTypeAny> = {
+  VERIFY_PRESENCE: VerifyPresencePayloadSchema,
   CREATE_QUOTE: CreateQuotePayloadSchema,
   SUBMIT_ORDER_REQUEST: SubmitOrderRequestPayloadSchema,
   ACCEPT_ORDER_REQUEST: AcceptOrderRequestPayloadSchema,

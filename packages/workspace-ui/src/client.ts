@@ -241,6 +241,169 @@ export class CafeCommandError extends Error {
   }
 }
 
+const REQUEST_TIMEOUT_MS = 15_000;
+
+function createFetchSignal(timeoutMs: number, outer?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort(outer?.reason);
+  if (outer) {
+    if (outer.aborted) {
+      controller.abort(outer.reason);
+    } else {
+      outer.addEventListener('abort', onOuterAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Permintaan melebihi batas waktu.', 'TimeoutError'));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (outer) outer.removeEventListener('abort', onOuterAbort);
+    },
+  };
+}
+
+export function parseStaffSnapshot(data: Record<string, unknown>, outletSlug: string): CafeSnapshotData {
+  const outlet = data.outlet as { name?: string; acceptingOrders?: unknown } | undefined;
+  const rawItems = (data.catalog ?? data.menuItems ?? []) as Array<Record<string, unknown>>;
+  const rawTables = (data.tables ?? []) as Array<Record<string, unknown>>;
+  const rawOrders = (data.orders ?? []) as Array<Record<string, unknown>>;
+  const orderModes = new Map(rawOrders.map(order => [order.id, order.mode]));
+  const rawUnits = (data.orderUnits ?? []) as Array<Record<string, unknown>>;
+  const rawServiceRequests = (data.serviceRequests ?? []) as Array<Record<string, unknown>>;
+  const rawRequests = (data.orderRequests ?? []) as Array<Record<string, unknown>>;
+  const rawBills = (data.bills ?? []) as Array<Record<string, unknown>>;
+  const rawPools = (data.stockPools ?? []) as Array<Record<string, unknown>>;
+  const rawVisits = (data.visits ?? []) as Array<Record<string, unknown>>;
+  const rawShifts = (data.cashShifts ?? []) as Array<Record<string, unknown>>;
+  const visitCustomerNames = new Map(
+    rawVisits.map((visit) => [String(visit.id ?? ''), typeof visit.customerName === 'string' ? visit.customerName : undefined]),
+  );
+  const orderUnits: CafeOrderUnit[] = rawUnits.map((u) => ({
+    id: String(u.id ?? ''),
+    orderId: String(u.orderId ?? ''),
+    itemName: String(u.itemNameSnapshot ?? u.itemName ?? 'Item'),
+    variantName: typeof u.variantNameSnapshot === 'string' ? u.variantNameSnapshot : undefined,
+    customerName: typeof u.customerNameSnapshot === 'string' ? u.customerNameSnapshot : undefined,
+    tableLabel: typeof u.tableLabelSnapshot === 'string' ? u.tableLabelSnapshot : undefined,
+    orderMode: readOrderMode(orderModes.get(u.orderId)),
+    fulfillmentStatus: String(u.fulfillmentStatus ?? 'QUEUED'),
+    grossIdr: Number(u.grossIdr ?? 0),
+  }));
+
+  const bills: CafeBillSummary[] = rawBills.map((b) => {
+    const allocated = Array.isArray(b.allocatedUnits) ? (b.allocatedUnits as Array<Record<string, unknown>>) : [];
+    const firstUnit = allocated[0];
+    const receiptsRaw = Array.isArray(b.receipts) ? (b.receipts as Array<Record<string, unknown>>) : [];
+    const customerName = billCustomerLabel({
+      customerName: b.customerName,
+      ownerLabel: b.ownerLabel,
+      visitCustomerName: visitCustomerNames.get(String(b.visitId ?? '')),
+      unitCustomerName: firstUnit && typeof firstUnit.customerNameSnapshot === 'string'
+        ? firstUnit.customerNameSnapshot
+        : undefined,
+    });
+    return {
+      id: String(b.id ?? ''),
+      customerName,
+      tableCode: typeof b.tableLabel === 'string' ? b.tableLabel : undefined,
+      visitId: typeof b.visitId === 'string' ? b.visitId : undefined,
+      totalIdr: Number(b.originalTotalIdr ?? b.totalIdr ?? b.subtotalIdr ?? 0),
+      balanceIdr: Number(b.balanceIdr ?? 0),
+      verifiedReceiptsIdr: Number(b.verifiedReceiptsIdr ?? 0),
+      paymentState: typeof b.paymentState === 'string' ? b.paymentState : undefined,
+      lifecycle: String(b.lifecycle ?? b.status ?? 'OPEN'),
+      receipts: receiptsRaw.map((receipt) => ({
+        id: typeof receipt.id === 'string' ? receipt.id : undefined,
+        method: String(receipt.method ?? ''),
+        amountIdr: Number(receipt.amountIdr ?? 0),
+        refundedFromReceiptIdr: Number(receipt.refundedFromReceiptIdr ?? 0),
+      })),
+    };
+  });
+
+  const cashShifts: CafeCashShift[] = rawShifts.map((shift) => ({
+    id: String(shift.id ?? ''),
+    state: String(shift.state ?? ''),
+    operatorName: typeof shift.operatorName === 'string' ? shift.operatorName : undefined,
+    businessDate: typeof shift.businessDate === 'string' ? shift.businessDate : undefined,
+    openingFloatIdr: Number(shift.openingFloatIdr ?? 0),
+    cashReceiptsIdr: Number(shift.cashReceiptsIdr ?? 0),
+    cashInIdr: Number(shift.cashInIdr ?? 0),
+    cashRefundsIdr: Number(shift.cashRefundsIdr ?? 0),
+    cashOutIdr: Number(shift.cashOutIdr ?? 0),
+    expectedCashIdr: Number(shift.expectedCashIdr ?? 0),
+    countedCashIdr: typeof shift.countedCashIdr === 'number' ? shift.countedCashIdr : null,
+    varianceIdr: typeof shift.varianceIdr === 'number' ? shift.varianceIdr : null,
+  }));
+
+  return {
+    outletName: outlet?.name || outletSlug,
+    acceptingOrders: typeof outlet?.acceptingOrders === 'boolean' ? outlet.acceptingOrders : true,
+    menuItems: rawItems.map((m) => {
+      const id = String(m.id ?? '');
+      const embedded = Array.isArray(m.variants) ? (m.variants as Array<Record<string, unknown>>) : [];
+      const variants: CafeMenuVariant[] = embedded.map((v) => ({
+        id: String(v.id ?? ''),
+        name: String(v.name ?? 'Regular'),
+        priceIdr: Number(v.priceIdr ?? 0),
+        stockPoolId: typeof v.stockPoolId === 'string' ? v.stockPoolId : null,
+      }));
+      const modGroups = Array.isArray(m.modifierGroups)
+        ? (m.modifierGroups as Array<{ required?: boolean; options?: Array<{ id?: string }> }>)
+        : [];
+      const defaultModifierOptionIds = modGroups
+        .filter((g) => g.required && Array.isArray(g.options) && g.options[0]?.id)
+        .map((g) => String(g.options![0]!.id));
+      const firstVariant = variants[0];
+      return {
+        id,
+        name: String(m.name ?? 'Menu'),
+        category: String(m.categoryName ?? m.categoryId ?? 'Menu'),
+        priceIdr: firstVariant ? firstVariant.priceIdr : Number(m.minPriceIdr ?? 0),
+        defaultVariantId: firstVariant?.id ?? '',
+        defaultModifierOptionIds,
+        variants,
+        manualSoldOut: m.manualSoldOut === true,
+        available: m.isAvailable !== false && m.active !== false,
+      };
+    }),
+    tables: rawTables.map((t) => ({
+      id: String(t.id ?? ''),
+      code: String(t.code ?? t.label ?? t.name ?? t.id ?? ''),
+      area: typeof t.area === 'string' ? t.area : undefined,
+      seats: typeof t.capacity === 'number' ? t.capacity : typeof t.seats === 'number' ? t.seats : undefined,
+      qrToken: typeof t.qrToken === 'string' ? t.qrToken : undefined,
+      status: String(t.physicalState ?? t.status ?? ''),
+    })),
+    orderUnits,
+    serviceRequests: rawServiceRequests.map((request) => ({
+      id: String(request.id ?? ''),
+      tableLabel: String(request.tableLabel ?? ''),
+      type: String(request.type ?? ''),
+      state: String(request.state ?? ''),
+    })),
+    orderRequests: rawRequests.map((order) => ({
+      id: String(order.id ?? ''),
+      customerName: String(order.customerName ?? 'Tamu'),
+      tableLabel: String(order.tableLabel ?? 'Bungkus'),
+      state: String(order.state ?? ''),
+    })),
+    bills,
+    stockPools: rawPools.map((p) => ({
+      id: String(p.id ?? ''),
+      name: String(p.name ?? p.code ?? ''),
+      quantityRemaining: Number(p.onHand ?? p.quantityRemaining ?? 0),
+    })),
+    cashShifts,
+    openShift: cashShifts.find((shift) => shift.state === 'OPEN') ?? null,
+    dailySummary: summarizeCafeDay({ bills, orderUnits }),
+    raw: data,
+  };
+}
+
 export function createCafeApiClient(options: CafeApiClientOptions) {
   const fetchFn = options.fetchImpl ?? fetch;
   const endpoint = new URL('/api/v1/snapshot', options.apiBaseUrl);
@@ -257,195 +420,78 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
     return headers;
   }
 
-  async function getStaffSnapshot(): Promise<CafeSnapshotData> {
+  function parseSnapshot(data: Record<string, unknown>): CafeSnapshotData {
+    return parseStaffSnapshot(data, options.outletSlug);
+  }
+
+  async function getStaffSnapshot(requestOptions?: { signal?: AbortSignal }): Promise<CafeSnapshotData> {
     const url = new URL(endpoint);
     url.search = new URLSearchParams({ surface: 'staff', outlet: options.outletSlug }).toString();
-    const res = await fetchFn(url, {
-      method: 'GET', headers: await buildHeaders(), credentials: 'omit', redirect: 'error', cache: 'no-store',
-    });
-    if (!res.ok) {
-      const err = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
-      throw new Error(err?.error?.message || `${err?.error?.code || 'SNAPSHOT_ERROR'} (HTTP ${res.status})`);
-    }
-    const json = (await res.json()) as { data?: Record<string, unknown> };
-    if (!json.data || typeof json.data !== 'object' || Array.isArray(json.data)) {
-      throw new Error('Data outlet yang diterima tidak valid.');
-    }
-    const data = json.data;
-    const outlet = data.outlet as { name?: string } | undefined;
-    const rawItems = (data.catalog ?? data.menuItems ?? []) as Array<Record<string, unknown>>;
-    const rawTables = (data.tables ?? []) as Array<Record<string, unknown>>;
-    const rawOrders = (data.orders ?? []) as Array<Record<string, unknown>>;
-    const orderModes = new Map(rawOrders.map(order => [order.id, order.mode]));
-    const rawUnits = (data.orderUnits ?? []) as Array<Record<string, unknown>>;
-    const rawServiceRequests = (data.serviceRequests ?? []) as Array<Record<string, unknown>>;
-    const rawRequests = (data.orderRequests ?? []) as Array<Record<string, unknown>>;
-    const rawBills = (data.bills ?? []) as Array<Record<string, unknown>>;
-    const rawPools = (data.stockPools ?? []) as Array<Record<string, unknown>>;
-    const rawVisits = (data.visits ?? []) as Array<Record<string, unknown>>;
-    const rawShifts = (data.cashShifts ?? []) as Array<Record<string, unknown>>;
-    const visitCustomerNames = new Map(
-      rawVisits.map((visit) => [String(visit.id ?? ''), typeof visit.customerName === 'string' ? visit.customerName : undefined]),
-    );
-    const orderUnits: CafeOrderUnit[] = rawUnits.map((u) => ({
-      id: String(u.id ?? ''),
-      orderId: String(u.orderId ?? ''),
-      itemName: String(u.itemNameSnapshot ?? u.itemName ?? 'Item'),
-      variantName: typeof u.variantNameSnapshot === 'string' ? u.variantNameSnapshot : undefined,
-      customerName: typeof u.customerNameSnapshot === 'string' ? u.customerNameSnapshot : undefined,
-      tableLabel: typeof u.tableLabelSnapshot === 'string' ? u.tableLabelSnapshot : undefined,
-      orderMode: readOrderMode(orderModes.get(u.orderId)),
-      fulfillmentStatus: String(u.fulfillmentStatus ?? 'QUEUED'),
-      grossIdr: Number(u.grossIdr ?? 0),
-    }));
-
-    const bills: CafeBillSummary[] = rawBills.map((b) => {
-      const allocated = Array.isArray(b.allocatedUnits) ? (b.allocatedUnits as Array<Record<string, unknown>>) : [];
-      const firstUnit = allocated[0];
-      const receiptsRaw = Array.isArray(b.receipts) ? (b.receipts as Array<Record<string, unknown>>) : [];
-      const customerName = billCustomerLabel({
-        customerName: b.customerName,
-        ownerLabel: b.ownerLabel,
-        visitCustomerName: visitCustomerNames.get(String(b.visitId ?? '')),
-        unitCustomerName: firstUnit && typeof firstUnit.customerNameSnapshot === 'string'
-          ? firstUnit.customerNameSnapshot
-          : undefined,
+    const { signal, cleanup } = createFetchSignal(REQUEST_TIMEOUT_MS, requestOptions?.signal);
+    try {
+      const res = await fetchFn(url, {
+        method: 'GET',
+        headers: await buildHeaders(),
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        signal,
       });
-      return {
-        id: String(b.id ?? ''),
-        customerName,
-        tableCode: typeof b.tableLabel === 'string' ? b.tableLabel : undefined,
-        visitId: typeof b.visitId === 'string' ? b.visitId : undefined,
-        totalIdr: Number(b.originalTotalIdr ?? b.totalIdr ?? b.subtotalIdr ?? 0),
-        balanceIdr: Number(b.balanceIdr ?? 0),
-        verifiedReceiptsIdr: Number(b.verifiedReceiptsIdr ?? 0),
-        paymentState: typeof b.paymentState === 'string' ? b.paymentState : undefined,
-        lifecycle: String(b.lifecycle ?? b.status ?? 'OPEN'),
-        receipts: receiptsRaw.map((receipt) => ({
-          id: typeof receipt.id === 'string' ? receipt.id : undefined,
-          method: String(receipt.method ?? ''),
-          amountIdr: Number(receipt.amountIdr ?? 0),
-          refundedFromReceiptIdr: Number(receipt.refundedFromReceiptIdr ?? 0),
-        })),
-      };
-    });
-
-    const cashShifts: CafeCashShift[] = rawShifts.map((shift) => ({
-      id: String(shift.id ?? ''),
-      state: String(shift.state ?? ''),
-      operatorName: typeof shift.operatorName === 'string' ? shift.operatorName : undefined,
-      businessDate: typeof shift.businessDate === 'string' ? shift.businessDate : undefined,
-      openingFloatIdr: Number(shift.openingFloatIdr ?? 0),
-      cashReceiptsIdr: Number(shift.cashReceiptsIdr ?? 0),
-      cashInIdr: Number(shift.cashInIdr ?? 0),
-      cashRefundsIdr: Number(shift.cashRefundsIdr ?? 0),
-      cashOutIdr: Number(shift.cashOutIdr ?? 0),
-      expectedCashIdr: Number(shift.expectedCashIdr ?? 0),
-      countedCashIdr: typeof shift.countedCashIdr === 'number' ? shift.countedCashIdr : null,
-      varianceIdr: typeof shift.varianceIdr === 'number' ? shift.varianceIdr : null,
-    }));
-
-    return {
-      outletName: outlet?.name || options.outletSlug,
-      acceptingOrders: typeof (data.outlet as { acceptingOrders?: unknown } | undefined)?.acceptingOrders === 'boolean'
-        ? (data.outlet as { acceptingOrders: boolean }).acceptingOrders
-        : true,
-      menuItems: rawItems.map((m) => {
-        const id = String(m.id ?? '');
-        const embedded = Array.isArray(m.variants) ? (m.variants as Array<Record<string, unknown>>) : [];
-        const variants: CafeMenuVariant[] = embedded.map((v) => ({
-          id: String(v.id ?? ''),
-          name: String(v.name ?? 'Regular'),
-          priceIdr: Number(v.priceIdr ?? 0),
-          stockPoolId: typeof v.stockPoolId === 'string' ? v.stockPoolId : null,
-        }));
-        const modGroups = Array.isArray(m.modifierGroups)
-          ? (m.modifierGroups as Array<{ required?: boolean; options?: Array<{ id?: string }> }>)
-          : [];
-        const defaultModifierOptionIds = modGroups
-          .filter((g) => g.required && Array.isArray(g.options) && g.options[0]?.id)
-          .map((g) => String(g.options![0]!.id));
-        const firstVariant = variants[0];
-        return {
-          id,
-          name: String(m.name ?? 'Menu'),
-          category: String(m.categoryName ?? m.categoryId ?? 'Menu'),
-          priceIdr: firstVariant ? firstVariant.priceIdr : Number(m.minPriceIdr ?? 0),
-          defaultVariantId: firstVariant?.id ?? '',
-          defaultModifierOptionIds,
-          variants,
-          manualSoldOut: m.manualSoldOut === true,
-          available: m.isAvailable !== false && m.active !== false,
-        };
-      }),
-      tables: rawTables.map((t) => ({
-        id: String(t.id ?? ''),
-        code: String(t.code ?? t.label ?? t.name ?? t.id ?? ''),
-        area: typeof t.area === 'string' ? t.area : undefined,
-        seats: typeof t.capacity === 'number' ? t.capacity : typeof t.seats === 'number' ? t.seats : undefined,
-        qrToken: typeof t.qrToken === 'string' ? t.qrToken : undefined,
-        status: String(t.physicalState ?? t.status ?? ''),
-      })),
-      orderUnits,
-      serviceRequests: rawServiceRequests.map((request) => ({
-        id: String(request.id ?? ''),
-        tableLabel: String(request.tableLabel ?? ''),
-        type: String(request.type ?? ''),
-        state: String(request.state ?? ''),
-      })),
-      orderRequests: rawRequests.map((order) => ({
-        id: String(order.id ?? ''),
-        customerName: String(order.customerName ?? 'Tamu'),
-        tableLabel: String(order.tableLabel ?? 'Bungkus'),
-        state: String(order.state ?? ''),
-      })),
-      bills,
-      stockPools: rawPools.map((p) => ({
-        id: String(p.id ?? ''),
-        name: String(p.name ?? p.code ?? ''),
-        quantityRemaining: Number(p.onHand ?? p.quantityRemaining ?? 0),
-      })),
-      cashShifts,
-      openShift: cashShifts.find((shift) => shift.state === 'OPEN') ?? null,
-      dailySummary: summarizeCafeDay({ bills, orderUnits }),
-      raw: data,
-    };
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
+        throw new Error(err?.error?.message || `${err?.error?.code || 'SNAPSHOT_ERROR'} (HTTP ${res.status})`);
+      }
+      const json = (await res.json()) as { data?: Record<string, unknown> };
+      if (!json.data || typeof json.data !== 'object' || Array.isArray(json.data)) {
+        throw new Error('Data outlet yang diterima tidak valid.');
+      }
+      return parseSnapshot(json.data);
+    } finally {
+      cleanup();
+    }
   }
 
   async function sendStaffCommand<T = Record<string, unknown>>(
     command: CafeApiCommand,
     payload: Record<string, unknown>
   ): Promise<{ result: T; snapshot: Record<string, unknown> }> {
-    const res = await fetchFn(endpoint, {
-      method: 'POST',
-      credentials: 'omit',
-      redirect: 'error',
-      headers: await buildHeaders(),
-      body: JSON.stringify({
-        surface: 'staff',
-        command,
-        payload: {
-          ...payload,
-          outletSlug: options.outletSlug,
-          coreOutletId: options.coreOutletId,
-          serviceInstanceId: options.serviceInstanceId,
-        },
-      }),
-    });
-    if (!res.ok) {
-      const err = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
-      const code = err?.error?.code;
-      throw new CafeCommandError(err?.error?.message || `${code || 'COMMAND_FAILED'} (HTTP ${res.status})`, res.status, code);
+    const { signal, cleanup } = createFetchSignal(REQUEST_TIMEOUT_MS);
+    try {
+      const res = await fetchFn(endpoint, {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers: await buildHeaders(),
+        signal,
+        body: JSON.stringify({
+          surface: 'staff',
+          command,
+          payload: {
+            ...payload,
+            outletSlug: options.outletSlug,
+            coreOutletId: options.coreOutletId,
+            serviceInstanceId: options.serviceInstanceId,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
+        const code = err?.error?.code;
+        throw new CafeCommandError(err?.error?.message || `${code || 'COMMAND_FAILED'} (HTTP ${res.status})`, res.status, code);
+      }
+      const json = (await res.json()) as { data: { result: T; snapshot: Record<string, unknown> } };
+      if (!json.data || typeof json.data.result !== 'object' || json.data.result === null) {
+        throw new Error('Hasil operasi Cafe belum dapat dikonfirmasi.');
+      }
+      return json.data;
+    } finally {
+      cleanup();
     }
-    const json = (await res.json()) as { data: { result: T; snapshot: Record<string, unknown> } };
-    if (!json.data || typeof json.data.result !== 'object' || json.data.result === null) {
-      throw new Error('Hasil operasi Cafe belum dapat dikonfirmasi.');
-    }
-    return json.data;
   }
 
   return {
     getStaffSnapshot,
+    parseSnapshot,
     sendStaffCommand,
     createQuote: (payload: {
       principalId: string;
