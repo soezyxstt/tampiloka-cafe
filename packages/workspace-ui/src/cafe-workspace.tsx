@@ -361,8 +361,8 @@ export function CafeWorkspace({
       const accepted = await client.acceptOrderRequest({ orderRequestId: submitted.result.orderRequestId }).catch(error => {
         if (
           error instanceof CafeCommandError &&
-          error.status === 409 &&
-          (error.code === 'QUOTE_EXPIRED' || error.code === 'QUOTE_CHANGED')
+          (error.code === 'REQUEST_EXPIRED' ||
+            (error.status === 409 && (error.code === 'QUOTE_EXPIRED' || error.code === 'QUOTE_CHANGED')))
         ) {
           pendingOrder.current = null;
         }

@@ -554,7 +554,7 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       db.select().from(orderRequests).where(and(eq(orderRequests.outletId, DEFAULT_OUTLET_ID), eq(orderRequests.state, 'REQUESTED'))).orderBy(desc(orderRequests.createdAt)),
       db.select().from(orderRequests).where(eq(orderRequests.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(orderRequests.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(orders).where(eq(orders.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(orders.acceptedAt)).limit(SNAPSHOT_HISTORY_LIMIT),
-      db.select().from(orderItemUnits).where(and(eq(orderItemUnits.outletId, DEFAULT_OUTLET_ID), notInArray(orderItemUnits.fulfillmentStatus, ['DELIVERED', 'PICKED_UP', 'CANCELLED']))).orderBy(asc(orderItemUnits.createdAt)),
+      db.select().from(orderItemUnits).where(and(eq(orderItemUnits.outletId, DEFAULT_OUTLET_ID), notInArray(orderItemUnits.fulfillmentStatus, ['DELIVERED', 'PICKED_UP', 'SERVED', 'CANCELLED']))).orderBy(asc(orderItemUnits.createdAt)),
       db.select().from(orderItemUnits).where(eq(orderItemUnits.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(orderItemUnits.createdAt)).limit(2000),
       db.select().from(bills).where(and(eq(bills.outletId, DEFAULT_OUTLET_ID), eq(bills.lifecycle, 'OPEN'))).orderBy(desc(bills.createdAt)),
       db.select().from(bills).where(eq(bills.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(bills.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
@@ -1565,14 +1565,14 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
         return { orderRequestId: req.id, state: 'ACCEPTED', orderId: req.acceptedOrderId, visitId: req.visitId, billId: billIds[0] || null, billIds, duplicateIgnored: true };
       }
       if (req.state === 'EXPIRED') {
-        throw new Error('Permintaan pesanan sudah kedaluwarsa. Minta pelanggan mengirim ulang.');
+        throw operationError('REQUEST_EXPIRED', 'Permintaan pesanan sudah kedaluwarsa. Minta pelanggan mengirim ulang.');
       }
       if (req.state !== 'REQUESTED') {
         throw new Error(`Permintaan pesanan sudah berstatus ${req.state}.`);
       }
 
       if (new Date(req.expiresAt).getTime() < Date.now()) {
-        throw new Error('Permintaan pesanan sudah kedaluwarsa. Minta pelanggan mengirim ulang.');
+        throw operationError('REQUEST_EXPIRED', 'Permintaan pesanan sudah kedaluwarsa. Minta pelanggan mengirim ulang.');
       }
       const outletRows = await tx.select().from(outlets).where(eq(outlets.id, DEFAULT_OUTLET_ID));
       const outlet = outletRows[0];
@@ -1936,7 +1936,6 @@ export async function rejectOrderRequestByStaff(input: {
 }) {
   try {
     await ensureSeeded();
-    await sweepExpiredOrderRequests();
     return await withOutletTransaction(async tx => {
       const [request] = await tx.select().from(orderRequests).where(and(eq(orderRequests.id, input.orderRequestId), eq(orderRequests.outletId, DEFAULT_OUTLET_ID))).for('update');
       if (!request) throw operationError('REQUEST_NOT_FOUND', 'Permintaan pesanan tidak ditemukan.');
@@ -2971,7 +2970,6 @@ export async function createOrUpdateServiceRequest(input: {
 }) {
   try {
     await ensureSeeded();
-    await sweepExpiredOrderRequests();
     return await withOutletTransaction(async tx => {
 
     if (input.action === 'CREATE') {
