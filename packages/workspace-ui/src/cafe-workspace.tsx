@@ -128,10 +128,12 @@ export function CafeWorkspace({
   const [cashShifts, setCashShifts] = useState<CafeCashShift[]>([]);
   const [openShift, setOpenShift] = useState<CafeCashShift | null>(null);
   const [acceptingOrders, setAcceptingOrders] = useState(true);
+  const [cashVarianceThresholdIdr, setCashVarianceThresholdIdr] = useState(20000);
   const [dailySummary, setDailySummary] = useState<CafeDailySummary | null>(null);
   const [openingFloatInput, setOpeningFloatInput] = useState('0');
   const [countedCashInput, setCountedCashInput] = useState('');
   const [closeShiftReason, setCloseShiftReason] = useState('');
+  const [closeShiftApprover, setCloseShiftApprover] = useState('');
   const [rejectingRequestId, setRejectingRequestId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [cancellingUnitId, setCancellingUnitId] = useState<string | null>(null);
@@ -152,6 +154,7 @@ export function CafeWorkspace({
     setCashShifts(snap.cashShifts);
     setOpenShift(snap.openShift);
     setAcceptingOrders(snap.acceptingOrders);
+    setCashVarianceThresholdIdr(snap.cashVarianceApprovalThresholdIdr);
     setDailySummary(snap.dailySummary);
     setOrderRequests(snap.orderRequests.filter(order => order.state === 'REQUESTED'));
     setServiceRequests(snap.serviceRequests.filter(request => ['OPEN', 'ACKNOWLEDGED'].includes(request.state)));
@@ -176,6 +179,7 @@ export function CafeWorkspace({
     setOpeningFloatInput('0');
     setCountedCashInput('');
     setCloseShiftReason('');
+    setCloseShiftApprover('');
     setRejectingRequestId(null);
     setRejectReason('');
     setCancellingUnitId(null);
@@ -196,6 +200,7 @@ export function CafeWorkspace({
       prevOpenShiftId.current = currentOpenShiftId;
       setCountedCashInput('');
       setCloseShiftReason('');
+      setCloseShiftApprover('');
       setOpeningFloatInput('0');
     }
   }, [currentOpenShiftId]);
@@ -343,13 +348,26 @@ export function CafeWorkspace({
         };
       }
       const submitted = await client.submitOrderRequest(pendingOrder.current).catch(error => {
-        if (error instanceof CafeCommandError && error.status === 409 && error.code === 'QUOTE_EXPIRED') {
+        if (
+          error instanceof CafeCommandError &&
+          error.status === 409 &&
+          (error.code === 'QUOTE_EXPIRED' || error.code === 'QUOTE_CHANGED')
+        ) {
           pendingOrder.current = null;
         }
         throw error;
       });
       if (!submitted.result.orderRequestId) throw new Error('Pengiriman pesanan belum dapat dikonfirmasi.');
-      const accepted = await client.acceptOrderRequest({ orderRequestId: submitted.result.orderRequestId });
+      const accepted = await client.acceptOrderRequest({ orderRequestId: submitted.result.orderRequestId }).catch(error => {
+        if (
+          error instanceof CafeCommandError &&
+          error.status === 409 &&
+          (error.code === 'QUOTE_EXPIRED' || error.code === 'QUOTE_CHANGED')
+        ) {
+          pendingOrder.current = null;
+        }
+        throw error;
+      });
       if (accepted.result.state !== 'ACCEPTED' || !accepted.result.orderId) {
         throw new Error('Penerimaan pesanan belum dapat dikonfirmasi.');
       }
@@ -425,6 +443,7 @@ export function CafeWorkspace({
 
   const countedCashIdr = countedCashInput.trim() ? parseRupiahInput(countedCashInput) : null;
   const closeVarianceIdr = openShift && countedCashIdr !== null ? countedCashIdr - openShift.expectedCashIdr : null;
+  const needsCloseApprover = closeVarianceIdr !== null && Math.abs(closeVarianceIdr) > cashVarianceThresholdIdr;
 
   async function closeCashShift() {
     if (!openShift || countedCashIdr === null) {
@@ -435,13 +454,19 @@ export function CafeWorkspace({
       setApiError('Selisih kas wajib disertai alasan penutupan shift.');
       return;
     }
+    const approverName = closeShiftApprover.trim() || undefined;
+    if (needsCloseApprover && !approverName) {
+      setApiError(`Selisih kas melebihi ${formatIdr(cashVarianceThresholdIdr)} dan wajib diisi nama penyelia yang menyetujui.`);
+      return;
+    }
     const shiftId = openShift.id;
     const reason = closeShiftReason.trim() || undefined;
     await runAction(async () => {
-      const { snapshot } = await client.closeCashShift({ shiftId, countedCashIdr, reason });
+      const { snapshot } = await client.closeCashShift({ shiftId, countedCashIdr, reason, approverName });
       setNotice('Shift kasir ditutup.');
       setCountedCashInput('');
       setCloseShiftReason('');
+      setCloseShiftApprover('');
       return snapshot;
     });
   }
@@ -575,6 +600,18 @@ export function CafeWorkspace({
                     style={inputStyle}
                   />
                 </label>
+                {needsCloseApprover && (
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
+                    Nama penyelia persetujuan selisih (wajib untuk selisih &gt; {formatIdr(cashVarianceThresholdIdr)})
+                    <input
+                      type="text" aria-label="Nama penyelia persetujuan selisih kas" maxLength={120}
+                      value={closeShiftApprover}
+                      onChange={(e) => setCloseShiftApprover(e.target.value)}
+                      placeholder="Masukkan nama penyelia lain"
+                      style={inputStyle}
+                    />
+                  </label>
+                )}
                 <button
                   type="button" disabled={busy} onClick={() => void closeCashShift()}
                   className="cafe-secondary-action"

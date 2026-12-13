@@ -81,7 +81,7 @@ import {
   roundHalfUpDiv,
   type Point2D,
 } from '../domain/rules.ts';
-import { eq, and, desc, asc, inArray, isNull, gt, lt, sql } from 'drizzle-orm';
+import { eq, and, desc, asc, inArray, notInArray, isNull, gt, lt, lte, sql } from 'drizzle-orm';
 import { cafeConfig, isModuleEnabled } from '../config/cafe.ts';
 import { filterSnapshotByModules, type Surface } from '../domain/capabilities.ts';
 import { assertDemoRuntime, assertValidOutlet, isProductionTransactionRuntime } from './runtime.ts';
@@ -133,6 +133,70 @@ function groupBy<T, K>(rows: readonly T[], keyFn: (row: T) => K | null | undefin
     else map.set(key, [row]);
   }
   return map;
+}
+
+function mergeById<T extends { id: string }>(primary: readonly T[], secondary: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const row of primary) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      merged.push(row);
+    }
+  }
+  for (const row of secondary) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      merged.push(row);
+    }
+  }
+  return merged;
+}
+
+async function releasePromoReservationsForQuoteIds(tx: CafeTransaction, quoteIds: readonly string[]) {
+  if (quoteIds.length === 0) return;
+  const expiredQuotes = await tx
+    .select({ promoRuleId: quotes.promoRuleId })
+    .from(quotes)
+    .where(and(eq(quotes.outletId, DEFAULT_OUTLET_ID), inArray(quotes.id, [...quoteIds])));
+  const releaseByPromo = new Map<string, number>();
+  for (const q of expiredQuotes) {
+    if (q.promoRuleId) {
+      releaseByPromo.set(q.promoRuleId, (releaseByPromo.get(q.promoRuleId) ?? 0) + 1);
+    }
+  }
+  for (const [promoId, count] of releaseByPromo.entries()) {
+    await tx
+      .update(promotionRules)
+      .set({
+        quotaReserved: sql`case when ${promotionRules.quotaReserved} >= ${count} then ${promotionRules.quotaReserved} - ${count} else 0 end`,
+      })
+      .where(and(eq(promotionRules.id, promoId), eq(promotionRules.outletId, DEFAULT_OUTLET_ID)));
+  }
+}
+
+async function sweepExpiredOrderRequests(now = new Date()): Promise<number> {
+  return withOutletTransaction(async (tx) => {
+    const expired = await tx
+      .update(orderRequests)
+      .set({
+        state: 'EXPIRED',
+        reason: 'Permintaan pesanan kedaluwarsa sebelum disahkan staf.',
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(orderRequests.outletId, DEFAULT_OUTLET_ID),
+          eq(orderRequests.state, 'REQUESTED'),
+          lte(orderRequests.expiresAt, now),
+        ),
+      )
+      .returning({ id: orderRequests.id, quoteId: orderRequests.quoteId });
+    if (expired.length > 0) {
+      await releasePromoReservationsForQuoteIds(tx, expired.map((row) => row.quoteId));
+    }
+    return expired.length;
+  });
 }
 
 function validPartySize(value: unknown): number {
@@ -432,16 +496,22 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       roomRows,
       tableRows,
       layoutRows,
-      visitRows,
-      participantRows,
+      openVisitRows,
+      recentVisitRows,
+      activeParticipantRows,
+      recentParticipantRows,
       joinCodeRows,
       quoteRows,
-      requestRows,
+      pendingRequestRows,
+      recentRequestRows,
       orderRows,
-      unitRows,
-      billRows,
-      allocationRows,
-      attemptRows,
+      liveUnitRows,
+      recentUnitRows,
+      openBillRows,
+      recentBillRows,
+      recentAllocationRows,
+      pendingAttemptRows,
+      recentAttemptRows,
       receiptRows,
       adjustmentRows,
       refundRows,
@@ -450,8 +520,10 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       rewardRows,
       memberRows,
       wifiRows,
-      serviceReqRows,
-      waitlistRows,
+      activeServiceReqRows,
+      recentServiceReqRows,
+      activeWaitlistRows,
+      recentWaitlistRows,
       feedbackRows,
       shiftRows,
       cashMoveRows,
@@ -473,15 +545,21 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       db.select().from(rooms).where(eq(rooms.outletId, DEFAULT_OUTLET_ID)),
       db.select().from(cafeTables).where(eq(cafeTables.outletId, DEFAULT_OUTLET_ID)).orderBy(asc(cafeTables.label)),
       db.select().from(layoutVersions).where(eq(layoutVersions.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(layoutVersions.revision)).limit(50),
+      db.select().from(visits).where(and(eq(visits.outletId, DEFAULT_OUTLET_ID), eq(visits.status, 'OPEN'))).orderBy(desc(visits.openedAt)),
       db.select().from(visits).where(eq(visits.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(visits.openedAt)).limit(SNAPSHOT_HISTORY_LIMIT),
+      db.select().from(visitParticipants).where(and(eq(visitParticipants.outletId, DEFAULT_OUTLET_ID), eq(visitParticipants.status, 'ACTIVE'))).orderBy(desc(visitParticipants.admittedAt)),
       db.select().from(visitParticipants).where(eq(visitParticipants.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(visitParticipants.admittedAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(joinCodes).where(eq(joinCodes.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(joinCodes.createdAt)).limit(200),
       db.select().from(quotes).where(eq(quotes.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(quotes.createdAt)).limit(SNAPSHOT_RECENT_LIMIT),
+      db.select().from(orderRequests).where(and(eq(orderRequests.outletId, DEFAULT_OUTLET_ID), eq(orderRequests.state, 'REQUESTED'))).orderBy(desc(orderRequests.createdAt)),
       db.select().from(orderRequests).where(eq(orderRequests.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(orderRequests.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(orders).where(eq(orders.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(orders.acceptedAt)).limit(SNAPSHOT_HISTORY_LIMIT),
-      db.select().from(orderItemUnits).where(eq(orderItemUnits.outletId, DEFAULT_OUTLET_ID)).orderBy(asc(orderItemUnits.createdAt)).limit(2000),
+      db.select().from(orderItemUnits).where(and(eq(orderItemUnits.outletId, DEFAULT_OUTLET_ID), notInArray(orderItemUnits.fulfillmentStatus, ['DELIVERED', 'PICKED_UP', 'CANCELLED']))).orderBy(asc(orderItemUnits.createdAt)),
+      db.select().from(orderItemUnits).where(eq(orderItemUnits.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(orderItemUnits.createdAt)).limit(2000),
+      db.select().from(bills).where(and(eq(bills.outletId, DEFAULT_OUTLET_ID), eq(bills.lifecycle, 'OPEN'))).orderBy(desc(bills.createdAt)),
       db.select().from(bills).where(eq(bills.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(bills.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
-      db.select().from(billUnitAllocations).where(eq(billUnitAllocations.outletId, DEFAULT_OUTLET_ID)).limit(3000),
+      db.select().from(billUnitAllocations).where(eq(billUnitAllocations.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(billUnitAllocations.createdAt)).limit(3000),
+      db.select().from(paymentAttempts).where(and(eq(paymentAttempts.outletId, DEFAULT_OUTLET_ID), inArray(paymentAttempts.status, ['CREATING', 'PENDING', 'UNKNOWN']))).orderBy(desc(paymentAttempts.createdAt)),
       db.select().from(paymentAttempts).where(eq(paymentAttempts.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(paymentAttempts.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(paymentReceipts).where(eq(paymentReceipts.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(paymentReceipts.receivedAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(financialAdjustments).where(eq(financialAdjustments.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(financialAdjustments.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
@@ -491,8 +569,10 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       db.select().from(rewardEntitlements).where(eq(rewardEntitlements.tenantId, DEFAULT_TENANT_ID)).limit(SNAPSHOT_RECENT_LIMIT),
       db.select().from(customerMemberships).where(eq(customerMemberships.tenantId, DEFAULT_TENANT_ID)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(wifiNetworks).where(eq(wifiNetworks.outletId, DEFAULT_OUTLET_ID)).orderBy(asc(wifiNetworks.sortOrder)),
+      db.select().from(serviceRequests).where(and(eq(serviceRequests.outletId, DEFAULT_OUTLET_ID), inArray(serviceRequests.state, ['OPEN', 'ACKNOWLEDGED']))).orderBy(desc(serviceRequests.createdAt)),
       db.select().from(serviceRequests).where(eq(serviceRequests.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(serviceRequests.createdAt)).limit(SNAPSHOT_RECENT_LIMIT),
-      db.select().from(waitlistEntries).where(eq(waitlistEntries.outletId, DEFAULT_OUTLET_ID)).orderBy(asc(waitlistEntries.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
+      db.select().from(waitlistEntries).where(and(eq(waitlistEntries.outletId, DEFAULT_OUTLET_ID), inArray(waitlistEntries.status, ['WAITING', 'CALLED']))).orderBy(asc(waitlistEntries.createdAt)),
+      db.select().from(waitlistEntries).where(eq(waitlistEntries.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(waitlistEntries.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(feedbackEntries).where(eq(feedbackEntries.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(feedbackEntries.createdAt)).limit(SNAPSHOT_RECENT_LIMIT),
       db.select().from(cashShifts).where(eq(cashShifts.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(cashShifts.openedAt)).limit(200),
       db.select().from(cashMovements).where(eq(cashMovements.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(cashMovements.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
@@ -503,6 +583,33 @@ export async function getFullApplicationSnapshot(outletSlug = DEFAULT_OUTLET_SLU
       db.select().from(auditEvents).where(eq(auditEvents.outletId, DEFAULT_OUTLET_ID)).orderBy(desc(auditEvents.createdAt)).limit(SNAPSHOT_HISTORY_LIMIT),
       db.select().from(paymentAccounts).where(eq(paymentAccounts.outletId, DEFAULT_OUTLET_ID)),
     ]);
+
+    const visitRows = mergeById(openVisitRows, recentVisitRows);
+    const participantRows = mergeById(activeParticipantRows, recentParticipantRows);
+    const requestRows = mergeById(pendingRequestRows, recentRequestRows);
+    const unitRows = mergeById(liveUnitRows, [...recentUnitRows].reverse()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
+    const billRows = mergeById(openBillRows, recentBillRows);
+    const openBillIds = openBillRows.map((b) => b.id);
+    const openBillAllocationRows = openBillIds.length > 0
+      ? await db
+          .select()
+          .from(billUnitAllocations)
+          .where(
+            and(
+              eq(billUnitAllocations.outletId, DEFAULT_OUTLET_ID),
+              eq(billUnitAllocations.active, true),
+              inArray(billUnitAllocations.billId, openBillIds),
+            ),
+          )
+      : [];
+    const allocationRows = mergeById(openBillAllocationRows, recentAllocationRows);
+    const attemptRows = mergeById(pendingAttemptRows, recentAttemptRows);
+    const serviceReqRows = mergeById(activeServiceReqRows, recentServiceReqRows);
+    const waitlistRows = mergeById(activeWaitlistRows, [...recentWaitlistRows].reverse()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
 
     const outlet = {
       ...outletRows[0], name: cafeConfig.venue.name, address: cafeConfig.venue.address,
@@ -916,6 +1023,9 @@ export async function createQuoteForCart(input: {
 }) {
   try {
     await ensureSeeded();
+    if (input.promoCode) {
+      await sweepExpiredOrderRequests();
+    }
     if (!input.principalId || typeof input.principalId !== 'string' || input.principalId.length > 120) {
       throw new Error('Identitas sesi pemesan tidak valid. Muat ulang halaman.');
     }
@@ -1201,6 +1311,7 @@ export async function submitCustomerOrderRequest(input: {
 }) {
   try {
     await ensureSeeded();
+    await sweepExpiredOrderRequests();
     return await withOutletTransaction(async tx => {
     const cleanName = (input.customerName || '').trim();
     if (!input.idempotencyKey || typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length > 160) {
@@ -1452,6 +1563,9 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
         const allocations = existingUnits.length ? await tx.select().from(billUnitAllocations).where(and(inArray(billUnitAllocations.orderUnitId, existingUnits.map(unit => unit.id)), eq(billUnitAllocations.active, true))) : [];
         const billIds = [...new Set(allocations.map(allocation => allocation.billId))];
         return { orderRequestId: req.id, state: 'ACCEPTED', orderId: req.acceptedOrderId, visitId: req.visitId, billId: billIds[0] || null, billIds, duplicateIgnored: true };
+      }
+      if (req.state === 'EXPIRED') {
+        throw new Error('Permintaan pesanan sudah kedaluwarsa. Minta pelanggan mengirim ulang.');
       }
       if (req.state !== 'REQUESTED') {
         throw new Error(`Permintaan pesanan sudah berstatus ${req.state}.`);
@@ -1811,6 +1925,7 @@ async function acceptOrderRequestInTransaction(tx: CafeTransaction, input: Accep
 
 export async function acceptOrderRequestByStaff(input: AcceptOrderRequestInput) {
   await ensureSeeded();
+  await sweepExpiredOrderRequests();
   return withOutletTransaction(tx => acceptOrderRequestInTransaction(tx, input));
 }
 
@@ -1821,6 +1936,7 @@ export async function rejectOrderRequestByStaff(input: {
 }) {
   try {
     await ensureSeeded();
+    await sweepExpiredOrderRequests();
     return await withOutletTransaction(async tx => {
       const [request] = await tx.select().from(orderRequests).where(and(eq(orderRequests.id, input.orderRequestId), eq(orderRequests.outletId, DEFAULT_OUTLET_ID))).for('update');
       if (!request) throw operationError('REQUEST_NOT_FOUND', 'Permintaan pesanan tidak ditemukan.');
@@ -2855,6 +2971,7 @@ export async function createOrUpdateServiceRequest(input: {
 }) {
   try {
     await ensureSeeded();
+    await sweepExpiredOrderRequests();
     return await withOutletTransaction(async tx => {
 
     if (input.action === 'CREATE') {

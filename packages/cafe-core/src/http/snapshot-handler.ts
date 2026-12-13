@@ -13,6 +13,7 @@ import { validateCommandPayload } from '../contracts/snapshot-api.ts';
 
 const makeId = (prefix: string) => `${prefix}_${randomUUID()}`;
 const MAX_REQUEST_BODY_BYTES = 256 * 1024;
+const MAX_SNAPSHOT_COMMAND_BODY_BYTES = 8 * 1024 * 1024;
 
 export async function readJsonBodyWithLimit(
   req: Request,
@@ -27,12 +28,42 @@ export async function readJsonBodyWithLimit(
   }
   let rawText: string;
   try {
-    rawText = await req.text();
-  } catch {
+    if (req.body && typeof req.body.getReader === 'function') {
+      const reader = req.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new CapabilityError('PAYLOAD_TOO_LARGE', 'Ukuran permintaan melebihi batas maksimum.', 413);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      rawText = new TextDecoder('utf-8').decode(combined);
+    } else {
+      const buffer = await req.arrayBuffer();
+      if (buffer.byteLength > maxBytes) {
+        throw new CapabilityError('PAYLOAD_TOO_LARGE', 'Ukuran permintaan melebihi batas maksimum.', 413);
+      }
+      rawText = new TextDecoder('utf-8').decode(buffer);
+    }
+  } catch (error) {
+    if (error instanceof CapabilityError) throw error;
     throw new CapabilityError('INVALID_REQUEST', 'Gagal membaca isi permintaan.', 400);
-  }
-  if (Buffer.byteLength(rawText, 'utf8') > maxBytes) {
-    throw new CapabilityError('PAYLOAD_TOO_LARGE', 'Ukuran permintaan melebihi batas maksimum.', 413);
   }
   let parsed: unknown;
   try {
@@ -162,7 +193,7 @@ export async function handleSnapshotGet(req: Request): Promise<Response> {
 export async function handleSnapshotPost(req: Request): Promise<Response> {
   const requestId = makeId('req');
   try {
-    const body = await readJsonBodyWithLimit(req);
+    const body = await readJsonBodyWithLimit(req, MAX_SNAPSHOT_COMMAND_BODY_BYTES);
     if (
       typeof body.command !== 'string' ||
       !body.payload ||

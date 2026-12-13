@@ -255,12 +255,12 @@ export async function verifyStaffIdentityRequest(
     };
   }
 
-  const jwks = config.localJwks
-    ? createLocalJWKSet(config.localJwks)
-    : getMemoizedRemoteJWKSet(config.identityBaseUrl);
-
   let userId: string;
   try {
+    const jwks = config.localJwks
+      ? createLocalJWKSet(config.localJwks)
+      : getMemoizedRemoteJWKSet(config.identityBaseUrl);
+
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.identityBaseUrl,
       audience: config.audience ?? config.identityBaseUrl,
@@ -277,11 +277,14 @@ export async function verifyStaffIdentityRequest(
   } catch (err: any) {
     const errCode = typeof err?.code === 'string' ? err.code : '';
     const errName = typeof err?.name === 'string' ? err.name : '';
+    const errMessage = typeof err?.message === 'string' ? err.message : '';
     // Distinguish upstream JWKS fetch / network / timeout failures from invalid tokens
+    const isNetworkTypeError =
+      errName === 'TypeError' && /fetch|network|url|connect|socket|dns/i.test(errMessage);
     if (
       errName === 'AbortError' ||
       errName === 'TimeoutError' ||
-      errName === 'TypeError' ||
+      isNetworkTypeError ||
       errCode === 'ERR_JWKS_TIMEOUT' ||
       errCode === 'ERR_JWK_FETCH_FAILED'
     ) {

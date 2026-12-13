@@ -208,6 +208,8 @@ export interface CafeSnapshotData {
   outletName: string;
   /** Whether the outlet currently accepts new orders (`outlet.acceptingOrders` in the staff snapshot). */
   acceptingOrders: boolean;
+  /** Cash shift variance threshold (IDR) requiring supervisor approval (`outlet.cashVarianceApprovalThresholdIdr`). */
+  cashVarianceApprovalThresholdIdr: number;
   menuItems: CafeMenuItem[];
   tables: CafeTable[];
   orderUnits: CafeOrderUnit[];
@@ -266,7 +268,7 @@ function createFetchSignal(timeoutMs: number, outer?: AbortSignal): { signal: Ab
 }
 
 export function parseStaffSnapshot(data: Record<string, unknown>, outletSlug: string): CafeSnapshotData {
-  const outlet = data.outlet as { name?: string; acceptingOrders?: unknown } | undefined;
+  const outlet = data.outlet as { name?: string; acceptingOrders?: unknown; cashVarianceApprovalThresholdIdr?: unknown } | undefined;
   const rawItems = (data.catalog ?? data.menuItems ?? []) as Array<Record<string, unknown>>;
   const rawTables = (data.tables ?? []) as Array<Record<string, unknown>>;
   const rawOrders = (data.orders ?? []) as Array<Record<string, unknown>>;
@@ -342,6 +344,10 @@ export function parseStaffSnapshot(data: Record<string, unknown>, outletSlug: st
   return {
     outletName: outlet?.name || outletSlug,
     acceptingOrders: typeof outlet?.acceptingOrders === 'boolean' ? outlet.acceptingOrders : true,
+    cashVarianceApprovalThresholdIdr:
+      typeof outlet?.cashVarianceApprovalThresholdIdr === 'number' && Number.isFinite(outlet.cashVarianceApprovalThresholdIdr)
+        ? outlet.cashVarianceApprovalThresholdIdr
+        : 20000,
     menuItems: rawItems.map((m) => {
       const id = String(m.id ?? '');
       const embedded = Array.isArray(m.variants) ? (m.variants as Array<Record<string, unknown>>) : [];
@@ -567,6 +573,7 @@ export function createCafeApiClient(options: CafeApiClientOptions) {
       shiftId?: string;
       countedCashIdr: number;
       reason?: string;
+      approverName?: string;
     }) => sendStaffCommand<{ shiftId: string; state: string; expectedCashIdr: number; countedCashIdr: number; varianceIdr: number }>(
       'CASH_SHIFT_ACTION',
       { action: 'CLOSE_SHIFT', ...payload },
